@@ -129,6 +129,8 @@
       <div class="saveRow"><button id="aiExportContext" type="button">Export AI Course Context</button><button id="aiChooseGeoJSON" type="button">Import AI GeoJSON</button></div>
       <input type="file" id="aiGeoJSONFile" accept=".geojson,.json,application/json" hidden>
       <div class="saveRow"><button id="aiConnectionTest" type="button">Check GPU Connection</button><button id="aiSmokeTest" type="button">Test SAM 3 (GPU)</button><button id="aiSmokeStatus" type="button">Refresh Test Status</button></div>
+      <div class="saveRow"><button id="aiDiagnostics" type="button">GPU Diagnostics</button><button id="aiCancelTest" type="button">Cancel Existing Test</button></div>
+      <pre id="aiDiagnosticOutput" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto"></pre>
       <div id="aiConnectionStatus" class="status" role="status">GPU connection not checked. SAM 3 test uses paid GPU time.</div>
       <div id="aiCandidateStatus" class="status" role="status">No AI candidates loaded.</div>
       <div id="aiCandidateList"></div>
@@ -1774,7 +1776,7 @@
     };
     $('#aiClearPreview').onclick=aiClearPreview;
     window.ddAiRefresh=aiRenderCandidates;
-    let aiTestJob=null;
+    let aiTestJob=null;try{aiTestJob=sessionStorage.getItem('ddAiTestJob');}catch{}
     async function aiConnectionRequest(route,body={}){
       if(!mapperPublishSecret)mapperPublishSecret=prompt('Enter your Mapper publishing token (not the RunPod API key):')?.trim()||'';
       if(!mapperPublishSecret)throw Error('Mapper token required.');
@@ -1796,10 +1798,25 @@
     $('#aiSmokeTest').onclick=function(){
       if(!confirm('Run one SAM 3 smoke test? This uses paid GPU time.'))return;
       aiConnectionAction(this,async status=>{
-        const data=await aiConnectionRequest('ai-smoke');aiTestJob=data.id;
+        const data=await aiConnectionRequest('ai-smoke');aiTestJob=data.id;try{sessionStorage.setItem('ddAiTestJob',data.id);}catch{}
         status.textContent='GPU test submitted: '+data.id+'. Click Refresh Test Status to check progress.';
       });
     };
+    $('#aiDiagnostics').onclick=function(){aiConnectionAction(this,async status=>{
+      status.textContent='Retrieving endpoint diagnostics…';
+      const d=await aiConnectionRequest('ai-diagnostics');
+      if(!aiTestJob&&d.knownTestJob)aiTestJob=d.knownTestJob;
+      $('#aiDiagnosticOutput').textContent=JSON.stringify(d.diagnostics,null,2);
+      status.textContent='Diagnostics retrieved. Some management routes may require additional read permissions.';
+    });};
+    $('#aiCancelTest').onclick=function(){aiConnectionAction(this,async status=>{
+      const id=aiTestJob||prompt('Enter the existing RunPod test job ID (from the original submission message):')?.trim();
+      if(!id)return;
+      if(!confirm('Cancel existing test '+id+'? No new job will be submitted.'))return;
+      const d=await aiConnectionRequest('ai-cancel-test',{id});
+      status.textContent='Cancel response: '+d.status;
+      aiTestJob=null;try{sessionStorage.removeItem('ddAiTestJob');}catch{}
+    });};
     $('#aiSmokeStatus').onclick=function(){aiConnectionAction(this,async status=>{
       if(!aiTestJob)throw Error('Submit a test in this page first.');
       const data=await aiConnectionRequest('ai-smoke-status',{id:aiTestJob});
