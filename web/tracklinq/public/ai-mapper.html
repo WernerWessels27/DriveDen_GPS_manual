@@ -1,0 +1,2342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>DriveDen AI Mapper — Experimental</title>
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/config.js"></script>
+  <script src="/mapper-scorecard.js"></script>
+
+  <style>
+    :root{
+      --bg:#f7faf7; --panel:#fff; --text:#0b0b0b; --muted:#6b7280; --border:#dbe5d9;
+      --green:#16a34a; --yellow:#fbbf24; --red:#ef4444; --blue:#0ea5e9; --gray:#6b7280;
+    }
+    html, body { height:100%; margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,"Helvetica Neue",Arial; background:var(--bg); color:var(--text); }
+    #map { position:absolute; inset:0; }
+
+    /* Precise mapper cursor: removes the large Leaflet hand cursor */
+    #map,
+    .leaflet-container,
+    .leaflet-grab,
+    .leaflet-dragging,
+    .leaflet-dragging .leaflet-grab {
+      cursor: crosshair !important;
+    }
+
+    .panel {
+      position:absolute; top:10px; left:10px; z-index:1000;
+      width:min(92vw,380px); max-height:88vh; overflow:auto;
+      background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:12px;
+      box-shadow:0 6px 18px rgba(0,0,0,0.08);
+    }
+    .row { display:grid; grid-template-columns: 1fr 1fr; gap:8px; }
+    .row3 { display:grid; grid-template-columns: 1fr 1fr 1fr; gap:8px; }
+    .row4 { display:grid; grid-template-columns: repeat(4, 1fr); gap:8px; }
+    .row > * , .row3 > *, .row4 > * { width:100%; }
+
+    input, select, button {
+      border:1px solid var(--border); border-radius:10px; padding:8px 10px; background:#fff; color:var(--text);
+    }
+    button { cursor:pointer; font-weight:800; }
+    h2 { margin:0 0 8px 0; font-size:16px; }
+    h3 { margin:12px 0 6px 0; font-size:13px; color:#111; }
+
+    .toolgrid { display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; margin-top:6px; }
+    .tool { display:flex; align-items:center; gap:8px; padding:8px; border:1px solid var(--border); border-radius:12px; background:#fff; cursor:pointer; }
+    .tool.active { outline:2px solid var(--green); }
+    .dot { width:10px; height:10px; border-radius:50%; display:inline-block; }
+    .muted { color:var(--muted); font-size:12px; }
+
+    .saveRow { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+    .nogobar { display:none; gap:8px; margin-top:8px; }
+    .nogobar.show { display:flex; flex-wrap:wrap; }
+
+    .status { margin-top:8px; font-size:12px; color:var(--muted); }
+    .mapperHighlight{padding:12px;border:1px solid #a5d6f4;border-radius:12px;background:#f0f9ff;margin-top:12px}
+    .mapperHighlight h3{margin-top:0}
+    .mapperHighlight input[type="checkbox"]{width:auto;margin-right:5px}
+    .mapperHighlight .row label{font-size:12px;display:flex;align-items:center;gap:4px}
+    .dd-outline-handle{width:16px;height:16px;border-radius:50%;border:3px solid white;background:#0284c7;box-shadow:0 0 0 2px #075985;cursor:grab}.dd-outline-handle.end{background:#f59e0b}
+    .dd-pin-row{display:flex;gap:6px;align-items:stretch}.dd-pin-row input{flex:1;min-width:0}
+    .dd-pin-row button{white-space:nowrap;flex-shrink:0;font-size:11px;padding:8px}
+    .dd-hole-number-icon{background:transparent;border:0}
+    .dd-hole-number{width:30px;height:30px;display:flex;align-items:center;justify-content:center;box-sizing:border-box;border:2px solid #fff;border-radius:50%;font-size:13px;font-weight:900;line-height:1;color:#fff;background:#64748b;box-shadow:0 1px 3px #0008,0 0 0 2px #fff7;cursor:pointer;user-select:none}
+    .dd-hole-number.complete{background:#16a34a}.dd-hole-number.partial{background:#f59e0b;color:#111827}
+    .dd-hole-number.selected{background:#0284c7;color:#fff;box-shadow:0 0 0 3px #fff,0 0 0 5px #0284c7}
+    .dd-hole-number:hover{transform:scale(1.15)}
+    #toggleCourseOverview[aria-pressed="true"]{background:#0ea5e9;color:#03131f;border-color:#0284c7}
+
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="panel">
+    <h2>DriveDen Mapper</h2>
+
+    <div class="row">
+      <div>
+        <label class="muted">Course Name</label>
+        <input id="courseName" placeholder="e.g., Waterkloof Golf Club" />
+      </div>
+      <div>
+        <label class="muted">Course ID (file name)</label>
+        <input id="courseId" placeholder="e.g., WGC-course" />
+      </div>
+    </div>
+
+    <h3>Go To Course</h3>
+    <div class="row">
+      <div>
+        <label class="muted">Latitude</label>
+        <input id="jumpLat" type="number" step="any" placeholder="e.g., -25.746000" />
+      </div>
+      <div>
+        <label class="muted">Longitude</label>
+        <input id="jumpLng" type="number" step="any" placeholder="e.g., 28.229000" />
+      </div>
+    </div>
+    <div class="saveRow">
+      <button id="jumpToCoords">Go To Course</button>
+    </div>
+
+
+    <h3>Import from Golf Courses API (South Africa)</h3>
+    <div class="muted">Load an API scorecard and any available green centres, then add TEE, FRONT, BACK and hole outlines yourself. Your existing course files are not overwritten.</div>
+    <div class="row" style="margin-top:8px;">
+      <input id="apiMapperSearch" placeholder="Search course name..." autocomplete="off" />
+      <button id="apiMapperSearchBtn">Search API</button>
+    </div>
+    <div id="apiMapperResults" style="display:grid;gap:6px;margin-top:8px;"></div>
+    <div class="saveRow"><button id="apiMapperMoreBtn" disabled style="display:none">Load More Courses</button><button id="apiMapperImportBtn" disabled>Import Selected Course</button></div>
+    <div id="apiMapperStatus" class="status" role="status">Search online to import a course.</div>
+
+    <section class="mapperHighlight" id="osmAutoSection">
+      <h3>Auto Map Course — TEE &amp; Smooth Hole Outlines</h3>
+      <div class="muted">After importing an API course, automatically propose tee positions from OpenStreetMap hole routes and create smooth curved outlines. Uses available mapped geometry, not AI image analysis. All points remain suggestions until reviewed.</div>
+      <div class="saveRow"><button id="osmAutoMap" type="button" style="background:#38b6ff;color:#03131f">Auto Map Course</button><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmOnlyMissing" checked style="width:auto"> Keep existing TEE/FRONT/BACK/outlines</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmPreferMappedMid" checked style="width:auto"> Prefer mapped green centre for MID</label></div>
+      <div id="osmAutoMapStatus" class="status" role="status">Import an API course with MID coordinates first. Source: © OpenStreetMap contributors (ODbL).</div>
+    </section>
+
+    <section class="mapperHighlight" id="aiFallbackSection">
+      <h3>AI Mapping — experimental fallback</h3>
+      <div class="muted">Use Auto Map Course first. When geometry is missing, import georeferenced AI candidates generated by the separate GPU notebook. Preview individual features on the selected hole and accept only the ones you verify. No live AI service is connected yet.</div>
+      <div class="saveRow"><button id="aiExportContext" type="button">Export AI Course Context</button><button id="aiChooseGeoJSON" type="button">Import AI GeoJSON</button></div>
+      <input type="file" id="aiGeoJSONFile" accept=".geojson,.json,application/json" hidden>
+      <div id="aiCandidateStatus" class="status" role="status">No AI candidates loaded.</div>
+      <div id="aiCandidateList"></div>
+      <div class="saveRow"><button id="aiClearPreview" type="button">Clear AI Preview</button></div>
+    </section>
+
+    <section class="mapperHighlight">
+      <h3>Smooth Outline — TEE to GREEN</h3>
+      <div class="muted">Creates an <strong>estimated curved hole corridor</strong> using the imported hole route, or a straight line from TEE to GREEN if no route exists. In MOVE mode, drag the few blue <strong>centreline</strong> controls to follow a dogleg. Change the width to adjust all smooth hole boundaries together.</div>
+      <div class="row" style="margin-top:9px;align-items:end">
+        <label>Full outline width — all smooth holes (metres)<input type="number" id="autoOutlineWidth" min="20" max="120" step="5" value="65" /></label>
+        <button id="autoOutlineCurrent" type="button">Outline Current Hole</button>
+      </div>
+      <div class="saveRow"><button id="autoOutlineAll" type="button">Outline All Holes with TEE + GREEN</button><button id="suggestGreenEdges" type="button">Suggest FRONT/BACK from TEE + MID</button></div>
+      <div style="margin-top:9px"><strong>Mapped hazards — selected hole</strong><div id="mappedHazardList" class="muted">Auto Map Course to find hazards.</div><div class="saveRow"><button id="drawWaterHazard" type="button">Draw Water Hazard</button><button id="drawBunkerHazard" type="button">Draw Bunker</button></div><div id="hazardDrawControls" class="saveRow" style="display:none"><button id="finishHazard" type="button">Finish Hazard</button><button id="undoHazard" type="button">Undo Point</button><button id="cancelHazard" type="button">Cancel</button></div><div class="muted">Click around the hazard boundary, then Finish Hazard.</div><div class="saveRow"><button id="clearMappedHazards" type="button">Remove All Hazards for This Hole</button></div></div>
+      <div id="autoOutlineStatus" class="status">Auto outlines are approximate. Adjust 2–6 centreline handles and width, then review on the satellite image.</div>
+    </section>
+
+    <h3>Imagery</h3>
+    <div class="muted">
+      Default is live Esri imagery. Load historic Wayback imagery, preview versions visually, then save the best-looking version into this course JSON.
+    </div>
+    <div class="saveRow">
+      <button id="liveImagery">Preview Live Esri</button>
+      <button id="previewMapbox">Preview Mapbox Satellite</button>
+      <button id="loadWayback">Load Historic Images</button>
+    </div>
+    <div class="row">
+      <button id="waybackOlder">Older</button>
+      <button id="waybackNewer">Newer</button>
+    </div>
+    <div class="group">
+      <label class="muted">Historic imagery version</label>
+      <select id="waybackSelect">
+        <option value="">Load historic images first</option>
+      </select>
+    </div>
+    <div class="group">
+      <label class="muted">GPS Esri detail level</label>
+      <select id="esriTileMaxZoom">
+        <option value="19" selected>Standard GPS tiles (z19 / current)</option>
+        <option value="20">Sharpest GPS tiles (z20 / mapper-style)</option>
+      </select>
+      <div class="muted">Use Sharpest when the deepest Esri zoom looks better for this course. Use Standard if the deepest tiles are missing or worse.</div>
+    </div>
+    <div class="saveRow">
+      <button id="useWaybackForCourse">Use Previewed Imagery For Course</button>
+      <button id="clearCourseImagery">Use Live Imagery For Course</button>
+    </div>
+    <div id="imageryStatus" class="status">Imagery: Live Esri</div>
+
+    <div class="row">
+      <div>
+        <label class="muted">10-digit PIN</label>
+        <div class="dd-pin-row"><input id="coursePin" placeholder="Auto-generated 10-digit PIN" maxlength="10" autocomplete="off" inputmode="numeric" /><button id="generateCoursePin" type="button" title="Generate a new 10-digit numeric PIN">Regenerate</button></div>
+      </div>
+      <div>
+        <label class="muted"># Holes</label>
+        <select id="holeCount">
+          <option>9</option><option selected>18</option><option>27</option><option>36</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label class="muted">Hole</label>
+        <select id="holeNo"></select>
+      </div>
+      <div class="row">
+        <div>
+          <label class="muted">Par</label>
+          <input id="holePar" type="number" min="3" max="6" placeholder="Par"/>
+        </div>
+        <div>
+          <label class="muted">Stroke</label>
+          <input id="holeStroke" type="number" min="1" max="36" placeholder="SI"/>
+        </div>
+      </div>
+    </div>
+
+    <section class="mapperHighlight" id="courseOverviewPanel" aria-label="Course overview">
+      <h3>Whole Course Overview</h3>
+      <div class="muted">See every hole outline and numbered marker together. Click a hole number to make it active for editing; the other holes remain visible.</div>
+      <div class="saveRow">
+        <button id="toggleCourseOverview" type="button" aria-pressed="true">Show Selected Hole Only</button>
+        <button id="fitEntireCourse" type="button">Fit All Holes</button>
+        <button id="zoomSelectedHole" type="button">Zoom Selected</button>
+      </div>
+      <div id="courseOverviewStatus" class="status" role="status">Numbers: blue = selected, green = mapped, amber = still missing data.</div>
+    </section>
+
+    <h3>Place Pins</h3>
+    <div class="toolgrid" id="tools">
+      <div class="tool" data-tool="TEE"><span>ðŸŒï¸â€â™‚ï¸</span><span>TEE</span></div>
+      <div class="tool" data-tool="FRONT"><span class="dot" style="background:#ffffff"></span><span>FRONT</span></div>
+      <div class="tool" data-tool="MID"><span class="dot" style="background:#fbbf24"></span><span>MID (flag)</span></div>
+      <div class="tool" data-tool="BACK"><span class="dot" style="background:#ef4444"></span><span>BACK</span></div>
+      <div class="tool" data-tool="TOILET"><span>ðŸš»</span><span>Toilet</span></div>
+      <div class="tool" data-tool="TAPS"><span>ðŸš°</span><span>Tap</span></div>
+      <div class="tool" data-tool="STAKE_WHITE"><span class="dot" style="background:#ffffff"></span><span>Stake (White)</span></div>
+      <div class="tool" data-tool="STAKE_RED"><span class="dot" style="background:#ef4444"></span><span>Stake (Red)</span></div>
+      <div class="tool" data-tool="STAKE_YELLOW"><span class="dot" style="background:#fbbf24"></span><span>Stake (Yellow)</span></div>
+      <div class="tool" data-tool="NO_GO"><span>â›”</span><span>No-Go Zone</span></div>
+      <div class="tool" data-tool="OUTLINE"><span>ðŸŸ¦</span><span>Hole Outline</span></div>
+      <div class="tool" data-tool="MOVE"><span>âœ¥</span><span>Move/Select</span></div>
+      <div class="tool" data-tool="ERASE"><span>ðŸ—‘ï¸</span><span>Erase</span></div>
+    </div>
+    <div class="muted" style="margin-top:6px;">
+      Click a tool, then click the map to place. For <strong>Noâ€‘Go Zone</strong> or <strong>Hole Outline</strong>, click to add vertices, then doubleâ€‘click or press finish to complete.
+    </div>
+
+    <div class="nogobar" id="nogobar">
+      <button id="finishNoGo">Finish Zone</button>
+      <button id="undoNoGo">Undo Point</button>
+      <button id="cancelNoGo">Cancel Zone</button>
+    </div>
+
+    <div class="nogobar" id="outlinebar">
+      <button id="finishOutline">Finish Outline</button>
+      <button id="undoOutline">Undo Point</button>
+      <button id="clearOutline">Clear Outline</button>
+      <button id="cancelOutline">Cancel Outline</button>
+    </div>
+
+    <div class="saveRow">
+      <button id="saveHole">Save Hole</button>
+      <button id="clearHole">Clear Hole</button>
+      <button id="downloadJson">Download Course JSON</button>
+      <input id="importJsonFile" type="file" accept="application/json,.json" style="display:none" />
+      <button id="importJson">Import Course JSON</button>
+      <button id="loadLocal">Load Saved (Local)</button>
+      <button id="saveLocal">Save (Local)</button>
+    </div>
+    <section class="mapperHighlight">
+      <h3>Publish Enhanced Course (PostgreSQL)</h3>
+      <div class="muted">Publishes fully mapped, verified courses straight to Enhanced Search. Existing GitHub courses and PIN access are unchanged. To reopen a published course, choose it below.</div>
+      <div id="mappingCompleteness" class="status">Mapping completion: checking…</div>
+      <section class="mapperHighlight" style="background:#fff;margin-top:10px" id="strokeIndexEditor">
+        <h3>Stroke Index Assistant (Any Course)</h3>
+        <div class="muted">Verified Stroke Indexes are loaded automatically when a matching course scorecard is available. Otherwise SI is loaded from the course API when provided. If anything is missing, upload the club's scorecard photo/PDF or paste scorecard text here. The reader suggests all hole indexes for you to review. It never changes your mapped coordinates.</div>
+        <div id="siAvailability" class="status" style="font-weight:800">Checking SI availability…</div>
+        <div id="verifiedSIRow" style="display:none;margin-top:8px"><label for="verifiedSISelect">Verified scorecard allocation</label><select id="verifiedSISelect" style="width:100%"></select></div>
+        <div class="saveRow" style="align-items:center">
+          <input id="siScorecardFile" type="file" accept="image/*,.pdf,application/pdf,.txt,text/plain" style="min-width:0;max-width:100%;font-size:12px" aria-label="Club scorecard photo or PDF" />
+          <button id="siReadScorecardFile" type="button" style="background:#38b6ff;color:#03131f">Read Scorecard</button>
+          <button id="siFindScorecard" type="button">Find Official Scorecard</button>
+        </div>
+        <details style="margin-top:8px">
+          <summary style="font-size:12px;cursor:pointer;font-weight:800">Or paste scorecard text</summary>
+          <textarea id="siScorecardText" rows="5" placeholder="Paste the scorecard table or Stroke Index rows from a club website…" style="box-sizing:border-box;resize:vertical;width:100%;margin-top:8px;border:1px solid var(--border);border-radius:10px;padding:9px;font:inherit" spellcheck="false"></textarea>
+          <div class="saveRow"><button id="siReadPastedText" type="button">Extract Stroke Indexes</button></div>
+        </details>
+        <div id="siCandidateRow" style="display:none;margin-top:8px">
+          <label class="muted" for="siCandidateSelect">Detected allocation (review tee/gender and all 18 holes)</label>
+          <select id="siCandidateSelect" style="width:100%;box-sizing:border-box"></select>
+        </div>
+        <div class="muted" style="margin-top:8px">Suggested indexes appear below. Compare with the club's current scorecard, then click <strong>Apply Full SI Set</strong> and verify the source before publishing. Photo/PDF OCR runs inside your browser; no scorecard file is uploaded to DriveDen.</div>
+        <textarea id="bulkStrokeIndexes" rows="2" placeholder="e.g., 9, 7, 3, 17, 11, 15, 1, 13, 5, 6, 10, 8, 18, 16, 14, 12, 4, 2" style="box-sizing:border-box;resize:vertical;width:100%;margin-top:8px;border:1px solid var(--border);border-radius:10px;padding:9px;font:inherit" spellcheck="false" aria-label="Stroke indexes in hole order"></textarea>
+        <div class="saveRow">
+          <button id="fillStrokeIndexes" type="button" style="background:#38b6ff;color:#03131f">Apply Full SI Set</button>
+          <button id="fetchStrokeIndexes" type="button">Try API Scorecard</button>
+          <button id="georgeStrokeIndexes" type="button">Load Historic George SI</button>
+        </div>
+        <div id="strokeIndexStatus" class="status" role="status">Only stroke indexes change. Existing TEE points, green pins and outlines stay unchanged.</div>
+        <div class="muted" style="margin-top:7px">Historic George SI is offered for comparison only; older scorecards can differ. All automated and scanned indexes require confirmation against a current club card. The reader uses client-side PDF/OCR libraries when needed and requires internet for the first library download.</div>
+      </section>
+      <div class="muted" style="margin-top:5px">Imported OSM geometry: © OpenStreetMap contributors (ODbL). Review usage and attribution obligations before publishing commercial course datasets.</div>
+      <div class="row" style="margin-top:10px;">
+        <select id="publishedCourseSelect" aria-label="Published courses"><option value="">Published courses…</option></select>
+        <button id="loadPublishedCourse" type="button">Open Published Course</button>
+      </div>
+      <div class="saveRow"><button id="refreshPublishedCourses" type="button">Refresh Published List</button></div>
+      <label style="display:block;margin-top:9px;">Scorecard verification source (e.g. official club card and date)
+        <input id="scorecardSource" placeholder="Official club scorecard, checked on…" maxlength="180" />
+      </label>
+      <label style="display:block;margin-top:8px;"><input type="checkbox" id="verifyCoordinates"/> I have checked TEE, FRONT, MID, BACK and outlines for every hole against reliable imagery or survey data.</label>
+      <label style="display:block;margin-top:6px;"><input type="checkbox" id="verifyScorecard"/> I have checked all pars and stroke indexes against the indicated scorecard source.</label>
+      <div class="saveRow"><button id="publishEnhanced" type="button" style="background:#16a34a;color:#fff">Publish to DriveDen Enhanced</button></div>
+      <div id="publishStatus" class="status" role="status">To publish, map every hole and set the Railway MAPPER_PUBLISH_TOKEN.</div>
+    </section>
+    <div id="status" class="status"></div>
+  </div>
+
+  <script>
+    // --- Map & Tiles ---
+    const map = L.map('map', { zoomControl:true, attributionControl:false }).setView([-25.746, 28.229], 17);
+
+    const LIVE_ESRI_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+    const MAPBOX_ACCESS_TOKEN = (window.DRIVEDEN_CONFIG && window.DRIVEDEN_CONFIG.MAPBOX_ACCESS_TOKEN) || '';
+    const MAPBOX_SATELLITE_TILE_URL = `https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}.jpg90?access_token=${MAPBOX_ACCESS_TOKEN}`;
+    const WAYBACK_CAPABILITIES_URL = 'https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/WMTS/1.0.0/WMTSCapabilities.xml';
+    const WAYBACK_REST_TILE_URL = 'https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/{id}/{z}/{y}/{x}';
+
+    let baseLayer = null;
+    let waybackLayers = [];
+    let currentWaybackIndex = -1;
+    let currentImagery = { type:'esri-live', label:'Live Esri' };
+
+    function normalizeEsriTileMaxZoom(value){
+      const z = Number(value);
+      return z >= 20 ? 20 : 19;
+    }
+
+    function getEsriTileMaxZoom(){
+      const sel = document.getElementById('esriTileMaxZoom');
+      return normalizeEsriTileMaxZoom(sel ? sel.value : 19);
+    }
+
+    function setEsriTileMaxZoom(value){
+      const sel = document.getElementById('esriTileMaxZoom');
+      if (sel) sel.value = String(normalizeEsriTileMaxZoom(value));
+    }
+
+    function esriTileMaxZoomLabel(){
+      return getEsriTileMaxZoom() >= 20 ? 'Sharpest z20' : 'Standard z19';
+    }
+
+    function getEsriTileLayerOptions(){
+      return { maxZoom:getEsriTileMaxZoom() };
+    }
+
+    function imageryStatus(msg){
+      const el = document.getElementById('imageryStatus');
+      if (el) el.textContent = msg || '';
+    }
+
+    function normalizeWaybackTemplate(template){
+      return String(template || '')
+        .replace(/\{TileMatrixSet\}/gi, 'default028mm')
+        .replace(/\{Style\}/gi, 'default')
+        .replace(/\{TileMatrix\}/gi, '{z}')
+        .replace(/\{TileRow\}/gi, '{y}')
+        .replace(/\{TileCol\}/gi, '{x}');
+    }
+
+    function createLiveEsriLayer(){
+      return L.tileLayer(LIVE_ESRI_TILE_URL, getEsriTileLayerOptions());
+    }
+
+    function createMapboxSatelliteLayer(){
+      return L.tileLayer(MAPBOX_SATELLITE_TILE_URL, {
+        maxZoom:20,
+        attribution:'© Mapbox © OpenStreetMap'
+      });
+    }
+
+    function createWaybackLayer(info){
+      const id = String(info?.id || '').trim();
+      let template = normalizeWaybackTemplate(info?.urlTemplate || '');
+      if (!template && id) {
+        template = WAYBACK_REST_TILE_URL.replace('{id}', encodeURIComponent(id));
+      }
+      if (!template) return createLiveEsriLayer();
+      return L.tileLayer(template, getEsriTileLayerOptions());
+    }
+
+    function setBaseLayer(layer){
+      if (baseLayer) {
+        try { map.removeLayer(baseLayer); } catch(_) {}
+      }
+      baseLayer = layer;
+      baseLayer.addTo(map);
+      try { baseLayer.bringToBack(); } catch(_) {}
+    }
+
+    function previewLiveImagery(){
+      currentImagery = { type:'esri-live', label:'Live Esri', tileMaxZoom:getEsriTileMaxZoom() };
+      setBaseLayer(createLiveEsriLayer());
+      imageryStatus(`Imagery preview: Live Esri (${esriTileMaxZoomLabel()})`);
+    }
+
+    function previewMapboxSatellite(){
+      if (!MAPBOX_ACCESS_TOKEN) {
+        alert('Mapbox token is not configured on the server.');
+        return;
+      }
+      currentImagery = { type:'mapbox-satellite', label:'Mapbox Satellite' };
+      setBaseLayer(createMapboxSatelliteLayer());
+      imageryStatus('Imagery preview: Mapbox Satellite');
+    }
+
+    function previewWayback(index){
+      if (!waybackLayers.length) {
+        imageryStatus('Load historic imagery first.');
+        return;
+      }
+
+      currentWaybackIndex = Math.max(0, Math.min(index, waybackLayers.length - 1));
+      const info = waybackLayers[currentWaybackIndex];
+      currentImagery = {
+        type:'esri-wayback',
+        id:info.id,
+        label:info.label,
+        title:info.title,
+        urlTemplate:info.urlTemplate,
+        tileMaxZoom:getEsriTileMaxZoom()
+      };
+
+      const sel = document.getElementById('waybackSelect');
+      if (sel) sel.value = String(currentWaybackIndex);
+
+      setBaseLayer(createWaybackLayer(info));
+      imageryStatus(`Imagery preview: Wayback ${info.label} (${esriTileMaxZoomLabel()})`);
+    }
+
+    function updateWaybackSelect(){
+      const sel = document.getElementById('waybackSelect');
+      if (!sel) return;
+      sel.innerHTML = '';
+      if (!waybackLayers.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No Wayback layers loaded';
+        sel.appendChild(opt);
+        return;
+      }
+      waybackLayers.forEach((info, i)=>{
+        const opt = document.createElement('option');
+        opt.value = String(i);
+        opt.textContent = info.label;
+        sel.appendChild(opt);
+      });
+      sel.value = String(currentWaybackIndex >= 0 ? currentWaybackIndex : 0);
+    }
+
+    async function loadWaybackLayers(){
+      imageryStatus('Loading historic imagery versions...');
+      const res = await fetch(WAYBACK_CAPABILITIES_URL, { cache:'no-store' });
+      if (!res.ok) throw new Error('Could not load Wayback capabilities');
+      const xmlText = await res.text();
+      const xml = new DOMParser().parseFromString(xmlText, 'text/xml');
+      const layers = Array.from(xml.getElementsByTagName('*')).filter(el => el.localName === 'Layer');
+
+      const parsed = [];
+      layers.forEach(layerEl => {
+        const children = Array.from(layerEl.getElementsByTagName('*'));
+        const id = (children.find(el => el.localName === 'Identifier')?.textContent || '').trim();
+        const title = (children.find(el => el.localName === 'Title')?.textContent || '').trim();
+
+        if (!id || !title) return;
+        if (/metadata/i.test(title)) return;
+
+        const dateMatch = title.match(/(20\d{2}|19\d{2})[-_](\d{2})[-_](\d{2})/);
+        if (!dateMatch) return;
+
+        const label = `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`;
+        const resourceEl = children.find(el => el.localName === 'ResourceURL' && String(el.getAttribute('resourceType') || '').toLowerCase() === 'tile');
+        let urlTemplate = resourceEl ? resourceEl.getAttribute('template') : '';
+        urlTemplate = normalizeWaybackTemplate(urlTemplate);
+
+        if (!urlTemplate) {
+          urlTemplate = WAYBACK_REST_TILE_URL.replace('{id}', encodeURIComponent(id));
+        }
+
+        parsed.push({ id, label, title, urlTemplate });
+      });
+
+      parsed.sort((a,b)=> b.label.localeCompare(a.label));
+
+      // Deduplicate by id
+      const seen = new Set();
+      waybackLayers = parsed.filter(item => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
+
+      if (!waybackLayers.length) throw new Error('No Wayback imagery layers found');
+
+      currentWaybackIndex = 0;
+      updateWaybackSelect();
+      previewWayback(0);
+    }
+
+    function applySavedCourseImagery(){
+      const img = state.course?.imagery;
+      setEsriTileMaxZoom(img?.tileMaxZoom ?? img?.maxZoom ?? state.course?.esriTileMaxZoom ?? state.course?.course?.esriTileMaxZoom ?? 19);
+
+      if (img && img.type === 'esri-wayback') {
+        currentImagery = {
+          type:'esri-wayback',
+          id:img.id || img.layer || '',
+          label:img.label || img.date || 'Selected Wayback',
+          title:img.title || '',
+          urlTemplate:img.urlTemplate || '',
+          tileMaxZoom:getEsriTileMaxZoom()
+        };
+        setBaseLayer(createWaybackLayer(currentImagery));
+        imageryStatus(`Course imagery: Wayback ${currentImagery.label} (${esriTileMaxZoomLabel()})`);
+      } else if (img && img.type === 'mapbox-satellite') {
+        currentImagery = { type:'mapbox-satellite', label:'Mapbox Satellite' };
+        setBaseLayer(createMapboxSatelliteLayer());
+        imageryStatus('Course imagery: Mapbox Satellite');
+      } else {
+        previewLiveImagery();
+        imageryStatus(`Course imagery: Live Esri (${esriTileMaxZoomLabel()})`);
+      }
+    }
+
+    previewLiveImagery();
+
+    document.getElementById('liveImagery').addEventListener('click', previewLiveImagery);
+    document.getElementById('previewMapbox').addEventListener('click', previewMapboxSatellite);
+    document.getElementById('esriTileMaxZoom').addEventListener('change', ()=>{
+      if (state.course) state.course.esriTileMaxZoom = getEsriTileMaxZoom();
+
+      if (currentImagery?.type === 'esri-wayback') {
+        currentImagery.tileMaxZoom = getEsriTileMaxZoom();
+        setBaseLayer(createWaybackLayer(currentImagery));
+        imageryStatus(`Imagery preview: Wayback ${currentImagery.label} (${esriTileMaxZoomLabel()})`);
+      } else if (currentImagery?.type === 'mapbox-satellite') {
+        imageryStatus(`Mapbox preview active. Esri GPS detail saved as ${esriTileMaxZoomLabel()} for Esri courses.`);
+      } else {
+        previewLiveImagery();
+      }
+    });
+
+    document.getElementById('loadWayback').addEventListener('click', async ()=>{
+      try {
+        await loadWaybackLayers();
+      } catch (err) {
+        console.error(err);
+        imageryStatus('Could not load historic imagery. Check internet connection and try again.');
+        alert('Could not load historic imagery.');
+      }
+    });
+
+    document.getElementById('waybackOlder').addEventListener('click', ()=>{
+      if (!waybackLayers.length) return imageryStatus('Load historic imagery first.');
+      previewWayback(currentWaybackIndex + 1);
+    });
+
+    document.getElementById('waybackNewer').addEventListener('click', ()=>{
+      if (!waybackLayers.length) return imageryStatus('Load historic imagery first.');
+      previewWayback(currentWaybackIndex - 1);
+    });
+
+    document.getElementById('waybackSelect').addEventListener('change', (e)=>{
+      const idx = parseInt(e.target.value, 10);
+      if (Number.isFinite(idx)) previewWayback(idx);
+    });
+
+    document.getElementById('useWaybackForCourse').addEventListener('click', ()=>{
+      if (!currentImagery || currentImagery.type === 'esri-live') {
+        alert('Preview a historic Wayback image or Mapbox Satellite first.');
+        return;
+      }
+
+      state.course.esriTileMaxZoom = getEsriTileMaxZoom();
+
+      if (currentImagery.type === 'mapbox-satellite') {
+        state.course.imagery = {
+          type:'mapbox-satellite',
+          label:'Mapbox Satellite'
+        };
+        imageryStatus('Saved for course JSON: Mapbox Satellite');
+        status('Course imagery set to Mapbox Satellite');
+        return;
+      }
+
+      state.course.imagery = {
+        type:'esri-wayback',
+        id:currentImagery.id,
+        label:currentImagery.label,
+        title:currentImagery.title || '',
+        urlTemplate:currentImagery.urlTemplate || '',
+        tileMaxZoom:getEsriTileMaxZoom()
+      };
+
+      imageryStatus(`Saved for course JSON: Wayback ${currentImagery.label} (${esriTileMaxZoomLabel()})`);
+      status(`Course imagery set to Wayback ${currentImagery.label} (${esriTileMaxZoomLabel()})`);
+    });
+
+    document.getElementById('clearCourseImagery').addEventListener('click', ()=>{
+      delete state.course.imagery;
+      state.course.esriTileMaxZoom = getEsriTileMaxZoom();
+      previewLiveImagery();
+      imageryStatus(`Saved for course JSON: Live Esri (${esriTileMaxZoomLabel()})`);
+      status(`Course imagery set to Live Esri (${esriTileMaxZoomLabel()})`);
+    });
+
+
+    document.getElementById('jumpToCoords').addEventListener('click', ()=>{
+      const lat = parseFloat(document.getElementById('jumpLat').value);
+      const lng = parseFloat(document.getElementById('jumpLng').value);
+
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180){
+        alert('Please enter a valid latitude and longitude.');
+        return;
+      }
+
+      map.setView([lat, lng], 17);
+    });
+
+    // --- Icon Helpers ---
+    function dotIcon(color='#ffffff', size=10){
+      const r=Math.floor(size/2);
+      const svg=encodeURIComponent(`<?xml version="1.0"?>
+        <svg xmlns='http://www.w3.org/2000/svg' width='${size}' height='${size}' viewBox='0 0 ${size} ${size}'>
+          <circle cx='${r}' cy='${r}' r='${r}' fill='${color}' />
+        </svg>`);
+      return L.icon({ iconUrl:`data:image/svg+xml;utf8,${svg}`, iconSize:[size,size], iconAnchor:[r,r] });
+    }
+
+    // Emoji icons for taps/toilet that look exactly like the toolbar previews
+    function emojiIcon(char='ðŸš»', size=22){
+      const svg=encodeURIComponent(`<?xml version="1.0"?>
+        <svg xmlns='http://www.w3.org/2000/svg' width='${size}' height='${size}' viewBox='0 0 ${size} ${size}'>
+          <text x='50%' y='50%' dominant-baseline='central' text-anchor='middle' font-size='${size*0.9}px'>${char}</text>
+        </svg>`);
+      return L.icon({ iconUrl:`data:image/svg+xml;utf8,${svg}`, iconSize:[size,size], iconAnchor:[size/2,size/2] });
+    }
+
+    function flagMidIcon(size=30){
+      const svg=encodeURIComponent(`<?xml version="1.0"?>
+        <svg xmlns='http://www.w3.org/2000/svg' width='${size}' height='${size}' viewBox='0 0 24 24'>
+          <circle cx='12' cy='12' r='5' fill='#fbbf24'/>
+          <rect x='11.5' y='3' width='1' height='10' fill='#374151'/>
+          <path d='M12 4 L18 7 L12 10 Z' fill='#16a34a'/>
+        </svg>`);
+      return L.icon({ iconUrl:`data:image/svg+xml;utf8,${svg}`, iconSize:[size,size], iconAnchor:[12,12] });
+    }
+
+    function teeIcon(size=18){
+      const svg=encodeURIComponent(`<?xml version="1.0"?>
+        <svg xmlns='http://www.w3.org/2000/svg' width='${size}' height='${size}' viewBox='0 0 24 24'>
+          <circle cx='12' cy='8' r='4' fill='#16a34a'/>
+          <rect x='11' y='10' width='2' height='8' fill='#3b3b3b'/>
+        </svg>`);
+      return L.icon({ iconUrl:`data:image/svg+xml;utf8,${svg}`, iconSize:[size,size], iconAnchor:[12,12] });
+    }
+
+    const ICONS = {
+      TEE: teeIcon(18),
+      FRONT: dotIcon('#ffffff', 8),
+      MID: flagMidIcon(34),        // larger for visibility when viewing entire hole
+      BACK: dotIcon('#ef4444', 8),
+      TOILET: emojiIcon('ðŸš»', 22), // same style as toolbar
+      TAPS: emojiIcon('ðŸš°', 22),   // same style as toolbar
+      STAKE_WHITE: dotIcon('#ffffff', 6),
+      STAKE_RED: dotIcon('#ef4444', 6),
+      STAKE_YELLOW: dotIcon('#fbbf24', 6)
+    };
+
+    // --- State ---
+    const $ = sel => document.querySelector(sel);
+    const $$ = sel => document.querySelectorAll(sel);
+    const status = msg => { $('#status').textContent = msg || ''; };
+
+    const state = {
+      course: {
+        course: { id:'', name:'', pin:'' },
+        holes: {} // "1": { par, stroke, pins:{} }
+      },
+      holeCount: 18,
+      hole: 1,
+      allHolesVisible: true,
+      tool: 'MOVE',
+      markers: [],
+      drawingNoGo: false,
+      currentNoGoPts: [],
+      currentNoGoLayer: null,
+      drawingOutline: false,
+      hazardDraft:null,
+      currentOutlinePts: [],
+      currentOutlineLayer: null,
+    };
+
+    // --- Whole-course overview & club PIN helper ---
+    // This layer is presentation-only. It never changes or exports the saved outlines.
+    const allHoleOverviewLayer = L.layerGroup().addTo(map);
+    function overviewPointOK(p){
+      return !!p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))
+        && Math.abs(Number(p.lat))<=90 && Math.abs(Number(p.lng))<=180;
+    }
+    function overviewBadgePosition(h){
+      const controls=(h?.outlineControlPoints||[]).filter(overviewPointOK);
+      if(controls.length>=2){
+        const mid=Math.floor((controls.length-1)/2),a=controls[mid],b=controls[mid+1];
+        return {lat:(a.lat+b.lat)/2,lng:(a.lng+b.lng)/2};
+      }
+      const a=h?.pins?.TEE,b=h?.pins?.MID;
+      if(overviewPointOK(a)&&overviewPointOK(b))
+        return {lat:a.lat*0.48+b.lat*0.52,lng:a.lng*0.48+b.lng*0.52};
+      if(overviewPointOK(b))return b;
+      if(overviewPointOK(a))return a;
+      const shape=(h?.outline||[]).filter(overviewPointOK);
+      if(shape.length)return shape[Math.floor(shape.length/2)];
+      return overviewPointOK(h?.pins?.BACK)?h.pins.BACK:null;
+    }
+    function renderWholeCourseOverview(){
+      allHoleOverviewLayer.clearLayers();
+      const button=$('#toggleCourseOverview');
+      button.textContent=state.allHolesVisible?'Show Selected Hole Only':'Show All Holes';
+      button.setAttribute('aria-pressed',String(state.allHolesVisible));
+      const message=$('#courseOverviewStatus');
+      if(!state.allHolesVisible){
+        message.textContent='Selected hole only. Use Show All Holes to restore the full-course view.';
+        return;
+      }
+      let visible=0,outlined=0;
+      for(let n=1;n<=state.holeCount;n++){
+        const h=state.course.holes[String(n)];
+        if(!h)continue;
+        const points=(Array.isArray(h.outline)?h.outline:[]).filter(overviewPointOK);
+        if(points.length>=3){
+          outlined++;
+          // The active hole already has its own editable boundary.
+          if(n!==state.hole){
+            L.polygon(points.map(p=>[p.lat,p.lng]),{
+              color:'#38b6ff',weight:1.8,opacity:0.9,fillColor:'#38b6ff',fillOpacity:0.065,
+              dashArray:h.outlineEstimated&&!h.outlineReviewed?'5,6':null,
+              interactive:false
+            }).addTo(allHoleOverviewLayer);
+          }
+        }
+        const anchor=overviewBadgePosition(h);
+        if(!anchor)continue;
+        visible++;
+        const complete=points.length>=3&&['TEE','FRONT','MID','BACK'].every(k=>overviewPointOK(h.pins?.[k]));
+        const style=n===state.hole?'selected':complete?'complete':'partial';
+        const marker=L.marker([anchor.lat,anchor.lng],{
+          icon:L.divIcon({
+            className:'dd-hole-number-icon',
+            html:'<div class="dd-hole-number '+style+'">'+n+'</div>',
+            iconSize:[30,30],iconAnchor:[15,15]
+          }),
+          interactive:true,keyboard:true,bubblingMouseEvents:false,
+          zIndexOffset:n===state.hole?300:80,
+          title:'Select hole '+n
+        }).addTo(allHoleOverviewLayer);
+        marker.bindTooltip('Hole '+n+' · Par '+(h.par??'—')+' · SI '+(h.stroke??'—'),{
+          direction:'top',offset:[0,-16]
+        });
+        marker.on('click',()=>{
+          if(state.drawingNoGo||state.drawingOutline){
+            status('Finish or cancel the current drawing before switching holes.');
+            return;
+          }
+          if(state.hole!==n){
+            saveHoleToState();
+            state.hole=n;
+            $('#holeNo').value=String(n);
+            loadHoleToUI();
+            status('Hole '+n+' selected. Other holes stay visible; use Zoom Selected to inspect it.');
+          }
+        });
+      }
+      message.textContent=visible+' numbered holes visible, '+outlined+' outlines. Blue = active, green = mapped, amber = incomplete. Click any number to select it.';
+    }
+    function fitMapToEntireCourse(){
+      const coords=[];
+      for(let n=1;n<=state.holeCount;n++){
+        const h=state.course.holes[String(n)];
+        if(!h)continue;
+        for(const k of ['TEE','FRONT','MID','BACK']){
+          const p=h.pins?.[k];if(overviewPointOK(p))coords.push([p.lat,p.lng]);
+        }
+        const outline=Array.isArray(h.outline)?h.outline:[];
+        const step=Math.max(1,Math.ceil(outline.length/40));
+        for(let i=0;i<outline.length;i+=step){
+          const p=outline[i];if(overviewPointOK(p))coords.push([p.lat,p.lng]);
+        }
+      }
+      if(!coords.length){
+        status('Import or map a course first to display all its holes.');
+        return;
+      }
+      map.fitBounds(L.latLngBounds(coords),{padding:[55,55],maxZoom:17});
+    }
+    $('#toggleCourseOverview').addEventListener('click',()=>{
+      saveHoleToState();
+      state.allHolesVisible=!state.allHolesVisible;
+      loadHoleToUI();
+      if(state.allHolesVisible)fitMapToEntireCourse();
+      else fitMapToCurrentHole();
+    });
+    $('#fitEntireCourse').addEventListener('click',()=>{saveHoleToState();fitMapToEntireCourse();});
+    $('#zoomSelectedHole').addEventListener('click',()=>{saveHoleToState();fitMapToCurrentHole();});
+    function createNumericCoursePin(){
+      if(!window.crypto?.getRandomValues)throw Error('Secure random PIN generation requires HTTPS.');
+      const digits=[];
+      while(digits.length<10){
+        const bytes=new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        for(const val of bytes){
+          if(val>=250)continue;
+          const digit=val%10;
+          if(digits.length===0&&digit===0)continue;
+          digits.push(String(digit));
+          if(digits.length===10)break;
+        }
+      }
+      return digits.join('');
+    }
+    function ensureCoursePin(){
+      const input=$('#coursePin');
+      if(input.value.trim())return;
+      const next=createNumericCoursePin();
+      input.value=next;
+      state.course.course.pin=next;
+    }
+    $('#generateCoursePin').addEventListener('click',()=>{
+      if($('#coursePin').value.trim()&&!confirm('Replace the existing club PIN? Devices using the old PIN will need to be updated.'))return;
+      const next=createNumericCoursePin();
+      $('#coursePin').value=next;
+      state.course.course.pin=next;
+      status('New 10-digit numeric club PIN generated for this draft.');
+    });
+    ensureCoursePin();
+
+    // --- UI Init ---
+    function fillHoleDropdown(n=18){
+      const sel = $('#holeNo');
+      sel.innerHTML = '';
+      for(let i=1;i<=n;i++){
+        const opt=document.createElement('option');
+        opt.value=String(i); opt.textContent=String(i);
+        sel.appendChild(opt);
+      }
+      sel.value = String(state.hole);
+    }
+    fillHoleDropdown(18);
+
+    $('#holeCount').addEventListener('change', e=>{
+      state.holeCount = parseInt(e.target.value,10);
+      fillHoleDropdown(state.holeCount);
+      status('Hole count updated');
+      loadHoleToUI();
+    });
+
+    $('#holeNo').addEventListener('change', e=>{
+      saveHoleToState();
+      state.hole = parseInt(e.target.value,10);
+      loadHoleToUI();
+    });
+
+    // Tools activation
+    $$('#tools .tool').forEach(t=>{
+      t.addEventListener('click', ()=>{
+        $$('#tools .tool').forEach(x=>x.classList.remove('active'));
+        t.classList.add('active');
+        setTool(t.dataset.tool);
+      });
+    });
+    document.querySelector('[data-tool="MOVE"]').classList.add('active');
+
+    function setTool(tool){
+      // finalize/cancel any in-progress polygon drawing
+      if (state.drawingNoGo) cancelNoGo();
+      if (state.drawingOutline) cancelOutline();
+      if(state.hazardDraft)cancelHazardDrawing();
+      state.tool = tool;
+      $('#nogobar').classList.remove('show');
+      $('#outlinebar').classList.remove('show');
+      if(tool==='MOVE') { setTimeout(()=>loadHoleToUI(),0); }
+
+      if (tool==='NO_GO'){
+        $('#nogobar').classList.add('show');
+        map.dragging.disable();
+        map.doubleClickZoom.disable();
+        status('No-Go: click to add points; double-click or "Finish Zone" to complete.');
+      } else if (tool==='OUTLINE'){
+        $('#outlinebar').classList.add('show');
+        map.dragging.disable();
+        map.doubleClickZoom.disable();
+        status('Outline: click around the visible/playable hole area; double-click or "Finish Outline" to complete.');
+      } else {
+        map.dragging.enable();
+        map.doubleClickZoom.enable();
+        status('');
+      }
+    }
+
+    // --- Elevation helper ---
+    async function fetchElevation(lat,lng){
+      try{
+        const r = await fetch(`https://api.open-elevation.com/api/v1/lookup?locations=${lat},${lng}`);
+        const j = await r.json();
+        const e = j?.results?.[0]?.elevation;
+        return Number.isFinite(e) ? e : null;
+      }catch(_){ return null; }
+    }
+
+    // --- Map Clicks ---
+    map.on('click', async (e)=>{
+      const { lat, lng } = e.latlng;
+      const tool = state.tool;
+
+      if(state.hazardDraft){
+        if(state.hazardDraft.hole!==state.hole){cancelHazardDrawing();return;}
+        state.hazardDraft.points.push({lat,lng});refreshHazardDraft();return;
+      }
+      if (tool==='NO_GO'){
+        state.drawingNoGo = true;
+        state.currentNoGoPts.push([lat,lng]);
+        drawNoGoPreview();
+        return;
+      }
+
+      if (tool==='OUTLINE'){
+        state.drawingOutline = true;
+        state.currentOutlinePts.push([lat,lng]);
+        drawOutlinePreview();
+        return;
+      }
+
+      if (tool==='MOVE' || tool==='ERASE') return;
+
+      const ele = await fetchElevation(lat, lng);
+      const base = { lat, lng };
+      if (Number.isFinite(ele)) base.ele = ele;
+
+      const pins = getHolePins();
+      let m;
+
+      if (tool==='TEE'){
+        pins.TEE = base;
+        m = addMarker(ICONS.TEE, base, 'TEE', true);
+      } else if (tool==='FRONT'){
+        pins.FRONT = base;
+        m = addMarker(ICONS.FRONT, base, 'FRONT', true);
+      } else if (tool==='MID'){
+        pins.MID = base;
+        m = addMarker(ICONS.MID, base, 'MID', true);
+      } else if (tool==='BACK'){
+        pins.BACK = base;
+        m = addMarker(ICONS.BACK, base, 'BACK', true);
+      } else if (tool==='TOILET'){
+        pins.TOILET = base;
+        m = addMarker(ICONS.TOILET, base, 'Toilet', true);
+      } else if (tool==='TAPS'){
+        pins.TAPS = pins.TAPS || [];
+        pins.TAPS.push(base);
+        m = addMarker(ICONS.TAPS, base, 'Tap', false, 'TAPS', pins.TAPS.length-1);
+      } else if (tool==='STAKE_WHITE' || tool==='STAKE_RED' || tool==='STAKE_YELLOW'){
+        const key = tool;
+        pins[key] = pins[key] || [];
+        pins[key].push(base);
+        m = addMarker(ICONS[key], base, key.replace('STAKE_','Stake '), false, key, pins[key].length-1);
+      }
+      status(`${tool} placed at ${lat.toFixed(6)}, ${lng.toFixed(6)}${Number.isFinite(ele)?' â€¢ Elev '+ele+'m':''}`);
+    });
+
+    // Double-click to finish no-go
+    map.on('dblclick', (e)=>{
+      if (state.tool==='NO_GO' && state.drawingNoGo && state.currentNoGoPts.length>=3){
+        finishNoGo();
+      } else if (state.tool==='OUTLINE' && state.drawingOutline && state.currentOutlinePts.length>=3){
+        finishOutline();
+      }
+    });
+
+    function drawNoGoPreview(){
+      if (state.currentNoGoLayer) { map.removeLayer(state.currentNoGoLayer); }
+      const pts = state.currentNoGoPts.map(([la,ln])=> L.latLng(la,ln));
+      if (pts.length < 2){
+        state.currentNoGoLayer = L.polyline(pts, { color:'#ef4444', weight:2, dashArray:'4,4' }).addTo(map);
+      } else if (pts.length === 2){
+        state.currentNoGoLayer = L.polyline(pts, { color:'#ef4444', weight:2, dashArray:'4,4' }).addTo(map);
+      } else {
+        state.currentNoGoLayer = L.polygon(pts, { color:'#ef4444', weight:2, fill:true, fillColor:'#ef4444', fillOpacity:0.22 }).addTo(map);
+      }
+    }
+
+    function finishNoGo(){
+      const pins = getHolePins();
+      pins.NO_GO = pins.NO_GO || [];
+      const poly = state.currentNoGoPts.map(([lat,lng])=>({lat,lng}));
+      pins.NO_GO.push(poly);
+      const layer = L.polygon(poly.map(p=>[p.lat,p.lng]), { color:'#ef4444', weight:2, fill:true, fillColor:'#ef4444', fillOpacity:0.22 });
+      layer.addTo(map);
+      if (state.currentNoGoLayer){ map.removeLayer(state.currentNoGoLayer); }
+      state.currentNoGoLayer = null;
+      state.currentNoGoPts = [];
+      state.drawingNoGo = false;
+      status('No-Go zone saved');
+    }
+
+    function undoNoGo(){
+      if (!state.currentNoGoPts.length) return;
+      state.currentNoGoPts.pop();
+      drawNoGoPreview();
+    }
+
+    function cancelNoGo(){
+      if (state.currentNoGoLayer){ map.removeLayer(state.currentNoGoLayer); }
+      state.currentNoGoLayer = null;
+      state.currentNoGoPts = [];
+      state.drawingNoGo = false;
+      status('No-Go zone cancelled');
+    }
+
+    function drawOutlinePreview(){
+      if (state.currentOutlineLayer) { map.removeLayer(state.currentOutlineLayer); }
+      const pts = state.currentOutlinePts.map(([la,ln])=> L.latLng(la,ln));
+      if (pts.length < 3){
+        state.currentOutlineLayer = L.polyline(pts, { color:'#0ea5e9', weight:2, dashArray:'4,4' }).addTo(map);
+      } else {
+        state.currentOutlineLayer = L.polygon(pts, { color:'#0ea5e9', weight:2, fill:true, fillColor:'#0ea5e9', fillOpacity:0.12 }).addTo(map);
+      }
+    }
+
+    let outlineHandles=[];
+    let outlineLivePolygon=null;
+    let outlineSpine=null;
+    function clearOutlineHandles(){
+      outlineHandles.forEach(h=>{try{map.removeLayer(h)}catch(_){}});
+      outlineHandles=[];
+      if(outlineLivePolygon){try{map.removeLayer(outlineLivePolygon)}catch(_){}}
+      if(outlineSpine){try{map.removeLayer(outlineSpine)}catch(_){}}
+      outlineLivePolygon=null;outlineSpine=null;
+    }
+    function drawSavedOutline(outline){
+      clearOutlineHandles();
+      if (!Array.isArray(outline) || outline.length < 3) return;
+      const hole=state.course.holes[String(state.hole)];
+      const latlngs = outline.map(pt=>[pt.lat,pt.lng]);
+      outlineLivePolygon=L.polygon(latlngs,{color:'#0ea5e9',weight:2,
+        dashArray:hole?.outlineEstimated && !hole?.outlineReviewed ? '5,6' : null,
+        fill:true,fillColor:'#0ea5e9',fillOpacity:0.10,interactive:false}).addTo(map);
+      if(state.tool!=='MOVE') return;
+      const smoothControls=Array.isArray(hole?.outlineControlPoints)&&hole.outlineControlPoints.length>=2;
+      if(smoothControls){
+        const controls=hole.outlineControlPoints;
+        outlineSpine=L.polyline(controls.map(p=>[p.lat,p.lng]),{color:'#38b6ff',weight:2,dashArray:'5,6',interactive:false}).addTo(map);
+        controls.forEach((p,i)=>{
+          const icon=L.divIcon({className:'',html:`<div class="dd-outline-handle ${i===0||i===controls.length-1?'end':''}"></div>`,iconSize:[17,17],iconAnchor:[8,8]});
+          const marker=L.marker([p.lat,p.lng],{icon,draggable:true,bubblingMouseEvents:false,title:'Drag curve control (not a tee or green GPS marker)'}).addTo(map);
+          marker.on('drag',()=>{
+            const ll=marker.getLatLng();controls[i]={lat:ll.lat,lng:ll.lng};
+            const poly=smoothCorridor(controls,hole.outlineWidthM||currentOutlineWidth());
+            if(poly){hole.outline=poly;outlineLivePolygon.setLatLngs(poly.map(v=>[v.lat,v.lng]));}
+            outlineSpine.setLatLngs(controls.map(v=>[v.lat,v.lng]));
+          });
+          marker.on('dragend',()=>{
+            hole.outlineEstimated=true;hole.outlineReviewed=false;
+            $('#verifyCoordinates').checked=false;
+            updateMappingCompleteness();
+            status('Curved boundary updated. Review before publishing.');
+          });
+          outlineHandles.push(marker);
+        });
+        return;
+      }
+      // Existing manually drawn polygons retain their individual edit handles.
+      outline.forEach((p,i)=>{
+        const icon=L.divIcon({className:'',html:'<div class="dd-outline-handle"></div>',iconSize:[17,17],iconAnchor:[8,8]});
+        const marker=L.marker([p.lat,p.lng],{icon,draggable:true,bubblingMouseEvents:false,title:'Drag outline vertex'}).addTo(map);
+        marker.on('dragend',()=>{
+          const ll=marker.getLatLng();
+          hole.outline[i]={lat:ll.lat,lng:ll.lng};
+          hole.outlineReviewed=false;
+          $('#verifyCoordinates').checked=false;
+          outlineLivePolygon.setLatLngs(hole.outline.map(v=>[v.lat,v.lng]));
+          updateMappingCompleteness();
+          status('Outline vertex moved. Review hole boundary before publishing.');
+        });
+        outlineHandles.push(marker);
+      });
+    }
+
+    function finishOutline(){
+      if (state.currentOutlinePts.length < 3) return;
+      const hKey = String(state.hole);
+      const h = state.course.holes[hKey] || { par:4, stroke:1, pins:{} };
+      h.par = (parseInt($('#holePar').value,10) || null);
+      h.stroke = (parseInt($('#holeStroke').value,10) || null);
+      h.pins = h.pins || {};
+      h.outline = state.currentOutlinePts.map(([lat,lng])=>({lat,lng}));
+      delete h.outlineControlPoints;delete h.outlineWidthM;
+      state.course.holes[hKey] = h;
+      h.outlineEstimated=false; h.outlineReviewed=true;
+      if (state.currentOutlineLayer){ map.removeLayer(state.currentOutlineLayer); }
+      state.currentOutlineLayer = null;
+      state.currentOutlinePts = [];
+      state.drawingOutline = false;
+      loadHoleToUI();
+      status('Hole outline saved');
+    }
+
+    function undoOutline(){
+      if (!state.currentOutlinePts.length) return;
+      state.currentOutlinePts.pop();
+      drawOutlinePreview();
+    }
+
+    function cancelOutline(){
+      if (state.currentOutlineLayer){ map.removeLayer(state.currentOutlineLayer); }
+      state.currentOutlineLayer = null;
+      state.currentOutlinePts = [];
+      state.drawingOutline = false;
+      status('Hole outline cancelled');
+    }
+
+    function clearOutline(){
+      const h = state.course.holes[String(state.hole)];
+      if (h && h.outline) {delete h.outline;delete h.outlineControlPoints;delete h.outlineWidthM;}
+      cancelOutline();
+      loadHoleToUI();
+      status('Hole outline cleared');
+    }
+
+    $('#finishNoGo').addEventListener('click', ()=>{
+      if (state.currentNoGoPts.length>=3) finishNoGo();
+    });
+    $('#undoNoGo').addEventListener('click', undoNoGo);
+    $('#cancelNoGo').addEventListener('click', cancelNoGo);
+    $('#finishOutline').addEventListener('click', ()=>{
+      if (state.currentOutlinePts.length>=3) finishOutline();
+    });
+    $('#undoOutline').addEventListener('click', undoOutline);
+    $('#clearOutline').addEventListener('click', clearOutline);
+    $('#cancelOutline').addEventListener('click', cancelOutline);
+
+    // --- Marker helpers ---
+    function clearLiveMarkers(){
+      state.markers.forEach(m => {
+        try { map.removeLayer(m.layer); } catch{}
+      });
+      state.markers.length = 0;
+      // Polygons are left; they get handled in loadHoleToUI
+    }
+
+    function addMarker(icon, pos, title, unique=false, listKey=null, listIndex=null){
+      const marker = L.marker([pos.lat, pos.lng], { icon, draggable:true, title });
+      marker.addTo(map);
+      const rec = { layer: marker, listKey, listIndex, uniqueKey: unique ? title : null };
+      state.markers.push(rec);
+
+      marker.on('dragend', async () => {
+        const ll = marker.getLatLng();
+        const elev = await fetchElevation(ll.lat, ll.lng);
+        const pins = getHolePins();
+        const obj = { lat: ll.lat, lng: ll.lng };
+        if (Number.isFinite(elev)) obj.ele = elev;
+
+        if (rec.uniqueKey){
+          pins[rec.uniqueKey] = obj;
+          const cbox=$('#verifyCoordinates'); if(cbox) cbox.checked=false;
+          updateMappingCompleteness();
+        } else if (rec.listKey){
+          pins[rec.listKey][rec.listIndex] = obj;
+        }
+        status(`${title} moved to ${ll.lat.toFixed(6)}, ${ll.lng.toFixed(6)}${Number.isFinite(elev)?' â€¢ Elev '+elev+'m':''}`);
+      });
+
+      marker.on('click', ()=>{
+        if (state.tool!=='ERASE') return;
+        // Remove from map + state
+        map.removeLayer(marker);
+        const pins = getHolePins();
+        if (rec.uniqueKey){
+          delete pins[rec.uniqueKey];
+        } else if (rec.listKey){
+          try { pins[rec.listKey].splice(rec.listIndex,1); } catch{}
+        }
+        // remove from local array
+        state.markers = state.markers.filter(x => x.layer !== marker);
+        status(`${title} removed`);
+      });
+
+      return marker;
+    }
+
+    function getHolePins(){
+      const hKey = String(state.hole);
+      state.course.holes[hKey] = state.course.holes[hKey] || { par:4, stroke:1, pins:{} };
+      state.course.holes[hKey].par = (parseInt($('#holePar').value,10) || null);
+      state.course.holes[hKey].stroke = (parseInt($('#holeStroke').value,10) || null);
+      state.course.holes[hKey].pins = state.course.holes[hKey].pins || {};
+      return state.course.holes[hKey].pins;
+    }
+
+    function saveHoleToState(){
+      const hKey = String(state.hole);
+      const h = state.course.holes[hKey] || { par:4, stroke:1, pins:{} };
+      h.par = (parseInt($('#holePar').value,10) || null);
+      h.stroke = (parseInt($('#holeStroke').value,10) || null);
+      state.course.holes[hKey] = h;
+      status(`Hole ${hKey} saved`);
+    }
+
+    function loadHoleToUI(){
+      if(state.hazardDraft)cancelHazardDrawing();
+      clearLiveMarkers();
+      clearOutlineHandles();
+      // remove polygons (keep baselayer)
+      map.eachLayer(l => {
+        if (l instanceof L.Polygon && !l._url) { try{ map.removeLayer(l); }catch{} }
+      });
+
+      const hKey = String(state.hole);
+      const h = state.course.holes[hKey];
+      if(h?.outlineWidthM)$('#autoOutlineWidth').value=String(h.outlineWidthM);
+      $('#holePar').value = h?.par ?? '';
+      $('#holeStroke').value = h?.stroke ?? '';
+      const p = h?.pins || {};
+
+      if (p.TEE)   addMarker(ICONS.TEE, p.TEE, 'TEE', true);
+      if (p.FRONT) addMarker(ICONS.FRONT, p.FRONT, 'FRONT', true);
+      if (p.MID)   addMarker(ICONS.MID, p.MID, 'MID', true);
+      if (p.BACK)  addMarker(ICONS.BACK, p.BACK, 'BACK', true);
+      if (p.TOILET) addMarker(ICONS.TOILET, p.TOILET, 'Toilet', true);
+      (p.TAPS || []).forEach((obj, i)=> addMarker(ICONS.TAPS, obj, 'Tap', false, 'TAPS', i));
+      (p.STAKE_WHITE || []).forEach((obj, i)=> addMarker(ICONS.STAKE_WHITE, obj, 'Stake White', false, 'STAKE_WHITE', i));
+      (p.STAKE_RED || []).forEach((obj, i)=> addMarker(ICONS.STAKE_RED, obj, 'Stake Red', false, 'STAKE_RED', i));
+      (p.STAKE_YELLOW || []).forEach((obj, i)=> addMarker(ICONS.STAKE_YELLOW, obj, 'Stake Yellow', false, 'STAKE_YELLOW', i));
+
+      // Recreate saved no-go zones
+      (p.NO_GO || []).forEach(poly => {
+        const latlngs = poly.map(pt => L.latLng(pt.lat, pt.lng));
+        L.polygon(latlngs, { color:'#ef4444', weight:2, fill:true, fillColor:'#ef4444', fillOpacity:0.22 }).addTo(map);
+      });
+
+      // Recreate saved hole outline
+      drawSavedOutline(h?.outline);
+      showMappedHazards();
+      if(typeof window.ddAiRefresh==="function")window.ddAiRefresh();
+      renderWholeCourseOverview();
+      updateMappingCompleteness();
+    }
+
+    function fitMapToCurrentHole(){
+      const h = state.course.holes[String(state.hole)];
+      if (!h) return;
+      const p = h.pins || {};
+      const list = [];
+      ['TEE','FRONT','MID','BACK','TOILET'].forEach(k=>{ if(p[k]) list.push([p[k].lat,p[k].lng]); });
+      (p.TAPS||[]).forEach(t=> list.push([t.lat,t.lng]));
+      (p.STAKE_WHITE||[]).forEach(t=> list.push([t.lat,t.lng]));
+      (p.STAKE_RED||[]).forEach(t=> list.push([t.lat,t.lng]));
+      (p.STAKE_YELLOW||[]).forEach(t=> list.push([t.lat,t.lng]));
+      (h.outline||[]).forEach(t=> list.push([t.lat,t.lng]));
+      if (list.length){ map.fitBounds(L.latLngBounds(list), { padding:[40,40] }); }
+    }
+
+    function loadCourseObject(obj, label='Course JSON'){
+      if (!obj || typeof obj !== 'object' || !obj.course || !obj.holes){
+        alert('This does not look like a valid course JSON file.');
+        return;
+      }
+      state.course = obj;
+      applySavedCourseImagery();
+      $('#courseId').value = obj.course?.id || '';
+      $('#courseName').value = obj.course?.name || '';
+      $('#coursePin').value = obj.course?.pin || '';
+      ensureCoursePin();
+      const nums = Object.keys(obj.holes||{}).map(k=>+k).filter(n=>Number.isFinite(n));
+      const inferredCount = nums.length ? Math.max(Math.max(...nums), 18) : 18;
+      $('#holeCount').value = String(inferredCount);
+      state.holeCount = inferredCount;
+      state.hole = 1;
+      fillHoleDropdown(inferredCount);
+      $('#holeNo').value = '1';
+      loadHoleToUI();
+      if(state.allHolesVisible)fitMapToEntireCourse();
+      else fitMapToCurrentHole();
+      status(`${label} imported`);
+      syncVerificationUI();
+      showVerifiedSIOptions(obj);
+    }
+
+
+
+    // ===== Auto-outline suggestions, mapping readiness and publishing =====
+    function mapPointOK(p){
+      return !!p && Number.isFinite(Number(p.lat)) && Number.isFinite(Number(p.lng))
+        && Math.abs(Number(p.lat))<=90 && Math.abs(Number(p.lng))<=180;
+    }
+
+    // ===== Curved corridor geometry: low number of editable centreline controls =====
+    function gpsMeters(p,q){
+      if(!mapPointOK(p)||!mapPointOK(q))return Infinity;
+      const lat=(Number(p.lat)+Number(q.lat))*Math.PI/360;
+      return Math.hypot((Number(q.lat)-Number(p.lat))*111132,(Number(q.lng)-Number(p.lng))*111320*Math.cos(lat));
+    }
+    function planarPts(points){
+      const meanLat=points.reduce((s,p)=>s+Number(p.lat),0)/points.length;
+      const mLng=111320*Math.cos(meanLat*Math.PI/180),mLat=111132;
+      const origin=points[0];
+      return {pts:points.map(p=>({x:(p.lng-origin.lng)*mLng,y:(p.lat-origin.lat)*mLat})),
+        back:p=>({lat:origin.lat+p.y/mLat,lng:origin.lng+p.x/mLng})};
+    }
+    function smoothPathXY(points){
+      const list=[];
+      for(let i=0;i<points.length-1;i++){
+        const a=points[Math.max(0,i-1)],b=points[i],c=points[i+1],d=points[Math.min(points.length-1,i+2)];
+        for(let k=0;k<8;k++){
+          const t=k/8,t2=t*t,t3=t2*t;
+          const cat=(key)=>.5*((2*b[key])+(-a[key]+c[key])*t+(2*a[key]-5*b[key]+4*c[key]-d[key])*t2+(-a[key]+3*b[key]-3*c[key]+d[key])*t3);
+          list.push({x:cat('x'),y:cat('y')});
+        }
+      }
+      list.push(points[points.length-1]);
+      return list;
+    }
+    function smoothCorridor(points,width){
+      if(!Array.isArray(points)||points.length<2||!points.every(mapPointOK))return null;
+      if(gpsMeters(points[0],points[points.length-1])<30)return null;
+      const xy=planarPts(points),path=smoothPathXY(xy.pts),half=Math.max(10,Math.min(60,Number(width)/2||32.5));
+      const left=[],right=[];
+      for(let i=0;i<path.length;i++){
+        const before=path[Math.max(0,i-1)],after=path[Math.min(path.length-1,i+1)];
+        const dx=after.x-before.x,dy=after.y-before.y,mag=Math.hypot(dx,dy)||1;
+        const taper=0.68+0.32*Math.sin(Math.PI*i/(path.length-1));
+        const nx=-dy/mag*half*taper,ny=dx/mag*half*taper;
+        left.push({x:path[i].x+nx,y:path[i].y+ny});
+        right.push({x:path[i].x-nx,y:path[i].y-ny});
+      }
+      // Add rounded ends, preserving a capsule rather than square corners.
+      function cap(center,from,to,forward){
+        const start=Math.atan2(from.y-center.y,from.x-center.x);
+        const a=[];for(let n=1;n<=7;n++){
+          const angle=start+(forward?1:-1)*Math.PI*n/8;
+          a.push({x:center.x+half*.68*Math.cos(angle),y:center.y+half*.68*Math.sin(angle)});
+        }return a;
+      }
+      // For the end cap, follow the tangent beyond the green; at the start cap, beyond tee.
+      const out=[...left];
+      const end=path[path.length-1],endPrev=path[path.length-2];
+      const endTan=Math.atan2(end.y-endPrev.y,end.x-endPrev.x);
+      for(let i=1;i<=8;i++){const a=endTan+Math.PI/2-Math.PI*i/8;out.push({x:end.x+half*.68*Math.cos(a),y:end.y+half*.68*Math.sin(a)});}
+      out.push(...right.reverse());
+      const start=path[0],next=path[1];
+      const startTan=Math.atan2(next.y-start.y,next.x-start.x);
+      for(let i=1;i<8;i++){const a=startTan-Math.PI/2-Math.PI*i/8;out.push({x:start.x+half*.68*Math.cos(a),y:start.y+half*.68*Math.sin(a)});}
+      const step=Math.max(1,Math.floor(out.length/110));
+      return out.filter((_,i)=>i%step===0).map(xy.back);
+    }
+    function pointDistanceToLine(p,a,b){
+      const vx=b.x-a.x,vy=b.y-a.y,l2=vx*vx+vy*vy||1;
+      const t=Math.max(0,Math.min(1,((p.x-a.x)*vx+(p.y-a.y)*vy)/l2));
+      return Math.hypot(p.x-a.x-t*vx,p.y-a.y-t*vy);
+    }
+    function simplifyRoute(points,maxControls=6){
+      if(!Array.isArray(points)||points.length<2)return null;
+      const clean=points.filter(mapPointOK).filter((p,i,arr)=>i===0||gpsMeters(p,arr[i-1])>=2);
+      if(clean.length<2)return null;
+      const {pts}=planarPts(clean);
+      function simplify(eps){
+        const keep=new Set([0,pts.length-1]);
+        function rdp(a,b){if(b-a<=1)return;let far=-1,idx=-1;
+          for(let i=a+1;i<b;i++){const d=pointDistanceToLine(pts[i],pts[a],pts[b]);if(d>far){far=d;idx=i;}}
+          if(far>eps){keep.add(idx);rdp(a,idx);rdp(idx,b);}}
+        rdp(0,pts.length-1);
+        return [...keep].sort((a,b)=>a-b).map(i=>clean[i]);
+      }
+      let reduced=simplify(10),eps=10;
+      while(reduced.length>maxControls&&eps<180){eps=eps*1.5;reduced=simplify(eps);}
+      if(reduced.length>maxControls)reduced=Array.from({length:maxControls},(_,i)=>clean[Math.round((clean.length-1)*i/(maxControls-1))]);
+      return reduced;
+    }
+    // ===== OSM geometry import =====
+    function osmHoleNumber(v){
+      const m=String(v??'').trim().match(/^(?:hole\s*)?(\d{1,2})$/i);
+      return m?Number(m[1]):null;
+    }
+    function osmGeoPoints(feature){
+      return (feature?.geometry||[]).filter(p=>Number.isFinite(+p.lat)&&Number.isFinite(+p.lon)).map(p=>({lat:Number(p.lat),lng:Number(p.lon)}));
+    }
+    function osmAreaCentre(points){
+      if(!points?.length)return null;
+      const p=points.length>2 && gpsMeters(points[0],points[points.length-1])<1?points.slice(0,-1):points;
+      return {lat:p.reduce((s,x)=>s+x.lat,0)/p.length,lng:p.reduce((s,x)=>s+x.lng,0)/p.length};
+    }
+    function osmGreenEdges(poly,route){
+      if(poly?.length<4||route?.length<2)return null;
+      const centre=osmAreaCentre(poly),mLat=111132,mLng=111320*Math.cos(centre.lat*Math.PI/180);
+      const a=route[Math.max(0,route.length-3)],b=route[route.length-1];
+      const dx=(b.lng-a.lng)*mLng,dy=(b.lat-a.lat)*mLat,length=Math.hypot(dx,dy);
+      if(length<5)return null;
+      const ux=dx/length,uy=dy/length;
+      const sorted=poly.map(p=>({p,score:((p.lng-centre.lng)*mLng*ux+(p.lat-centre.lat)*mLat*uy)})).sort((a,b)=>a.score-b.score);
+      if(sorted.at(-1).score-sorted[0].score<6 || sorted.at(-1).score-sorted[0].score>90)return null;
+      return {front:sorted[0].p,back:sorted.at(-1).p,centre};
+    }
+    const mappedHazardLayer=L.layerGroup().addTo(map);
+    const hazardDraftLayer=L.layerGroup().addTo(map);
+    function refreshHazardDraft(){
+      hazardDraftLayer.clearLayers();
+      const d=state.hazardDraft;if(!d)return;
+      const color=d.kind==='bunker'?'#d8b77a':'#38b6ff',pts=d.points.map(p=>[p.lat,p.lng]);
+      if(pts.length>=3)L.polygon(pts,{color,weight:2,fillOpacity:.28,interactive:false}).addTo(hazardDraftLayer);
+      else if(pts.length>=2)L.polyline(pts,{color,weight:2,interactive:false}).addTo(hazardDraftLayer);
+      pts.forEach(p=>L.circleMarker(p,{radius:4,color:'#fff',fillColor:color,fillOpacity:1,interactive:false}).addTo(hazardDraftLayer));
+      status('Drawing '+d.kind+': '+pts.length+' points. Finish when boundary is complete.');
+    }
+    function cancelHazardDrawing(){
+      state.hazardDraft=null;hazardDraftLayer.clearLayers();
+      $('#hazardDrawControls').style.display='none';map.doubleClickZoom.enable();
+    }
+    function startHazardDrawing(kind){
+      setTool('MOVE');
+      // MOVE queues a UI refresh; start after that refresh completes.
+      setTimeout(()=>{
+        const hole=state.course.holes[String(state.hole)];
+        if(!hole){status('Import or select a mapped hole first.');return;}
+        state.hazardDraft={kind,hole:state.hole,points:[]};
+        $('#hazardDrawControls').style.display='flex';map.doubleClickZoom.disable();
+        status('Click around the '+kind+' boundary, then Finish Hazard.');
+      },0);
+    }
+    $('#drawWaterHazard').onclick=()=>startHazardDrawing('water');
+    $('#drawBunkerHazard').onclick=()=>startHazardDrawing('bunker');
+    $('#undoHazard').onclick=()=>{state.hazardDraft?.points.pop();refreshHazardDraft();};
+    $('#cancelHazard').onclick=cancelHazardDrawing;
+    $('#finishHazard').onclick=()=>{
+      const d=state.hazardDraft;if(!d||d.hole!==state.hole||d.points.length<3){status('Place at least three boundary points.');return;}
+      const hole=state.course.holes[String(d.hole)];
+      const points=[...d.points,{...d.points[0]}];
+      hole.hazards=Array.isArray(hole.hazards)?hole.hazards:[];
+      hole.hazards.push({id:'manual-'+Date.now(),kind:d.kind,points,manual:true});
+      $('#verifyCoordinates').checked=false;
+      cancelHazardDrawing();showMappedHazards();status('Manual hazard saved to selected hole.');
+    };
+    function showMappedHazards(){
+      mappedHazardLayer.clearLayers();
+      const list=$('#mappedHazardList');if(!list)return;
+      list.replaceChildren();
+      const hole=state.course.holes[String(state.hole)],hazards=Array.isArray(hole?.hazards)?hole.hazards:[];
+      if(!hazards.length){list.textContent='No mapped hazards for this hole.';return;}
+      hazards.forEach((h,i)=>{
+        const color=h.kind==='bunker'?'#d8b77a':'#38b6ff';
+        const points=(Array.isArray(h.points)?h.points:[]).filter(mapPointOK).map(p=>[p.lat,p.lng]);if(points.length<2)return;
+        const layer=(h.kind==='water_line'?L.polyline(points,{color,weight:3}):L.polygon(points,{color,weight:2,fillOpacity:.25})).addTo(mappedHazardLayer);
+        layer.bindTooltip(h.kind==='bunker'?'Bunker':h.kind==='water_line'?'Waterway':'Water');
+        const row=document.createElement('div');row.style.cssText='display:flex;gap:6px;align-items:center;margin:4px 0';
+        const label=document.createElement('span');label.textContent=(h.kind==='bunker'?'Bunker':h.kind==='water_line'?'Waterway':'Water')+' '+(i+1);label.style.flex='1';
+        const locate=document.createElement('button');locate.type='button';locate.textContent='View';locate.onclick=()=>map.fitBounds(layer.getBounds(),{padding:[35,35],maxZoom:19});
+        const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.onclick=()=>{if(!h.manual){hole.excludedHazardIds=[...new Set([...(hole.excludedHazardIds||[]),h.id])];}hole.hazards.splice(i,1);$('#verifyCoordinates').checked=false;showMappedHazards();};
+        row.append(label,locate,remove);list.append(row);
+      });
+    }
+    $('#clearMappedHazards').addEventListener('click',()=>{
+      const hole=state.course.holes[String(state.hole)];if(!hole?.hazards?.length)return;
+      if(confirm('Remove all mapped hazards for this hole?')){hole.excludedHazardIds=[...new Set([...(hole.excludedHazardIds||[]),...hole.hazards.filter(h=>!h.manual).map(h=>h.id)])];hole.hazards=[];$('#verifyCoordinates').checked=false;showMappedHazards();}
+    });
+    function assignMappedHazards(features,onlyMissing){
+      const candidates=(features||[]).filter(f=>['water','bunker','water_line','water_hazard','lateral_water_hazard'].includes(f.tags?.golf)).map(f=>{
+        const kind=f.tags.golf==='bunker'?'bunker':f.tags.golf==='water_line'?'water_line':'water';
+        const points=osmGeoPoints(f).filter(mapPointOK);
+        return {id:String(f.type)+':'+String(f.id),kind,points};
+      }).filter(h=>h.points.length>=(h.kind==='water_line'?2:4)&& (h.kind==='water_line'||gpsMeters(h.points[0],h.points.at(-1))<2));
+      let count=0;
+      for(const hole of Object.values(state.course.holes||{})){
+        const existing=Array.isArray(hole.hazards)?hole.hazards:[];
+        const retained=onlyMissing?existing:existing.filter(h=>h.manual||String(h.id).startsWith('manual-'));
+        const excluded=new Set([...(hole.excludedHazardIds||[]),...retained.map(h=>h.id)]);
+        const route=(hole.outlineControlPoints||[]).filter(mapPointOK);
+        if(route.length<2&&mapPointOK(hole.pins?.TEE)&&mapPointOK(hole.pins?.MID))route.push(hole.pins.TEE,hole.pins.MID);
+        if(route.length<2)continue;
+        const origin=route[0],mx=111320*Math.cos(origin.lat*Math.PI/180),my=111132;
+        const xy=p=>({x:(p.lng-origin.lng)*mx,y:(p.lat-origin.lat)*my});
+        const r=route.map(xy);
+        const outline=(hole.outline||[]).filter(mapPointOK).map(xy);
+        if(outline.length>=3)outline.push(outline[0]);
+        const segmentDist=(p,a,b)=>{const dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1)));return Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy);};
+        const intersect=(a,b,c,d)=>{const cross=(p,q,s)=>(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);return Math.max(Math.min(a.x,b.x),Math.min(c.x,d.x))<=Math.min(Math.max(a.x,b.x),Math.max(c.x,d.x))&&Math.max(Math.min(a.y,b.y),Math.min(c.y,d.y))<=Math.min(Math.max(a.y,b.y),Math.max(c.y,d.y))&&cross(a,b,c)*cross(a,b,d)<=0&&cross(c,d,a)*cross(c,d,b)<=0;};
+        const inside=(p,poly)=>{let v=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)v=!v;}return v;};
+        const found=[];
+        for(const h of candidates){
+          if(excluded.has(h.id))continue;
+          const pts=h.points.map(xy);let near=Infinity;
+          if(outline.length>=4){
+            if(pts.some(p=>inside(p,outline))||(h.kind!=='water_line'&&outline.some(p=>inside(p,pts))))near=0;
+            for(let i=1;i<outline.length&&near>0;i++)for(let j=1;j<pts.length;j++){
+              const a=outline[i-1],b=outline[i],c=pts[j-1],d=pts[j];
+              near=Math.min(near,intersect(a,b,c,d)?0:Math.min(segmentDist(c,a,b),segmentDist(d,a,b),segmentDist(a,c,d),segmentDist(b,c,d)));
+            }
+            if(near<=20){found.push({h,near});continue;}
+          }
+          near=Infinity;
+          for(let i=1;i<r.length;i++)for(let j=1;j<pts.length;j++){
+            const a=r[i-1],b=r[i],c=pts[j-1],d=pts[j];
+            near=Math.min(near,intersect(a,b,c,d)?0:Math.min(segmentDist(c,a,b),segmentDist(d,a,b),segmentDist(a,c,d),segmentDist(b,c,d)));
+          }
+          if(near<=Math.max(45,(Number(hole.outlineWidthM)||65)/2+20))found.push({h,near});
+        }
+        found.sort((a,b)=>a.near-b.near);
+        const additions=found.slice(0,Math.max(0,24-retained.length)).map(({h})=>h);
+        hole.hazards=[...retained,...additions];count+=additions.length;
+      }
+      showMappedHazards();return count;
+    }
+    function suggestOSMGeometry(features,onlyMissing=true){
+      const course=state.course;
+      let teeN=0,outlineN=0,edgesN=0,midN=0,matched=0,disagree=0;
+      const perHole=[];
+      const holeWays=(features||[]).filter(f=>f.tags?.golf==='hole');
+      const greens=(features||[]).filter(f=>f.tags?.golf==='green').map(f=>({f,points:osmGeoPoints(f)})).filter(x=>x.points.length>=3);
+      const tees=(features||[]).filter(f=>f.tags?.golf==='tee').map(f=>({f,points:osmGeoPoints(f)})).filter(x=>x.points.length);
+      const alreadyUsed=new Set();
+      for(let hNo=1;hNo<=state.holeCount;hNo++){
+        const h=course.holes[String(hNo)];
+        if(!h)continue;
+        const mid=h.pins?.MID;
+        const routes=holeWays.filter(x=>osmHoleNumber(x.tags?.ref)===hNo)
+          .map(f=>({f,points:osmGeoPoints(f)})).filter(x=>x.points.length>=2)
+          .map(x=>{
+            const pts=x.points;
+            const endD=mapPointOK(mid)?gpsMeters(mid,pts.at(-1)):Infinity;
+            const startD=mapPointOK(mid)?gpsMeters(mid,pts[0]):Infinity;
+            return {...x,reverse:startD+10<endD,score:Math.min(endD,startD)};
+          }).sort((a,b)=>a.score-b.score);
+        // No green information: cannot safely match multiple nearby courses or a route to an imported hole.
+        const match=routes.find(x=>x.score<=125 && !alreadyUsed.has(String(x.f.type)+x.f.id));
+        if(!match){perHole.push(`H${hNo}: no confidently matched OSM hole route`);continue;}
+        const path=match.reverse?[...match.points].reverse():match.points;
+        if(gpsMeters(path[0],path.at(-1))<35||gpsMeters(path[0],path.at(-1))>1250){perHole.push(`H${hNo}: hole route implausible`);continue;}
+        alreadyUsed.add(String(match.f.type)+match.f.id);matched++;
+        let proposedTee=path[0],teeSource='OSM hole-route start';
+        const nearTees=tees.map(t=>({t,d:gpsMeters(osmAreaCentre(t.points),proposedTee)})).filter(x=>x.d<65).sort((a,b)=>a.d-b.d);
+        if(nearTees.length){proposedTee=osmAreaCentre(nearTees[0].t.points);teeSource='OSM mapped tee area';}
+        const greenList=greens.map(g=>({g,d:gpsMeters(osmAreaCentre(g.points),path.at(-1))})).filter(x=>x.d<60).sort((a,b)=>a.d-b.d);
+        const green=greenList[0]?.g;
+        const greenCentre=green?osmAreaCentre(green.points):null;
+        const greenEdges=green?osmGreenEdges(green.points,path):null;
+        if(mapPointOK(mid)&&mapPointOK(greenCentre)&&gpsMeters(mid,greenCentre)>18){disagree++;perHole.push(`H${hNo}: API MID differs from mapped green by ${Math.round(gpsMeters(mid,greenCentre))}m—verify carefully`);}
+        if(!h.pins)h.pins={};
+        // Use the mapped OSM green-centre when explicitly opted in. Preserve the
+        // provider's MID for comparison; reject distant/ambiguous green matches.
+        if($('#osmPreferMappedMid').checked&&mapPointOK(greenCentre)){
+          const currentMid=h.pins.MID;
+          const originalMid=mapPointOK(h.apiMidReference)?h.apiMidReference:currentMid;
+          const distance=mapPointOK(originalMid)?gpsMeters(originalMid,greenCentre):Infinity;
+          if(distance<=65){
+            if(!mapPointOK(h.apiMidReference)&&mapPointOK(currentMid))h.apiMidReference={...currentMid};
+            if(!mapPointOK(currentMid)||gpsMeters(currentMid,greenCentre)>.8){
+              h.pins.MID={lat:greenCentre.lat,lng:greenCentre.lng};
+              midN++;
+            }
+            h.osmMidSuggestion={source:'OSM mapped green geometry',greenId:green.f.id,
+              reviewed:false,distanceFromApiM:Math.round(distance)};
+          }else{
+            perHole.push(`H${hNo}: mapped MID ${Math.round(distance)}m from API reference — unchanged for safety`);
+          }
+        }
+        if(!onlyMissing||!mapPointOK(h.pins.TEE)){
+          h.pins.TEE={lat:proposedTee.lat,lng:proposedTee.lng};teeN++;
+          h.osmTeeSuggestion={source:teeSource,reviewed:false,routeId:match.f.id,endpointToMidM:Math.round(match.score)};
+        }
+        if(greenEdges){
+          let suggestedEdge=false;
+          if(!onlyMissing||!mapPointOK(h.pins.FRONT)){
+            h.pins.FRONT={lat:greenEdges.front.lat,lng:greenEdges.front.lng};edgesN++;suggestedEdge=true;
+          }
+          if(!onlyMissing||!mapPointOK(h.pins.BACK)){
+            h.pins.BACK={lat:greenEdges.back.lat,lng:greenEdges.back.lng};edgesN++;suggestedEdge=true;
+          }
+          if(suggestedEdge)h.greenEdgesEstimated=true;
+        }
+        const newControls=simplifyRoute(path,6);
+        if(newControls&&(!onlyMissing||!Array.isArray(h.outline)||h.outline.length<6)){
+          h.outlineControlPoints=newControls;
+          h.outlineWidthM=currentOutlineWidth();
+          const outline=smoothCorridor(newControls,h.outlineWidthM);
+          if(outline&&outline.length>6){h.outline=outline;h.outlineEstimated=true;h.outlineReviewed=false;outlineN++;}
+        }
+        if(match.score>45) perHole.push(`H${hNo}: green match ${Math.round(match.score)}m—check tee/route`);
+      }
+      if(teeN||outlineN||edgesN||midN){
+        course.mappingSources={...(course.mappingSources||{}),osm:{attribution:'© OpenStreetMap contributors',licence:'ODbL',reviewRequired:true,importedAt:new Date().toISOString()}};
+        if(!course.verification)course.verification={};
+        course.verification.coordinatesChecked=false;
+        $('#verifyCoordinates').checked=false;
+        $('#holeNo').value=String(state.hole);
+        // Ensure MOVE is selected so the new few control points can be dragged.
+        $$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
+        setTool('MOVE');loadHoleToUI();
+        if(state.allHolesVisible)fitMapToEntireCourse();
+        else fitMapToCurrentHole();
+      }
+      const hazardN=assignMappedHazards(features,onlyMissing);
+      if(hazardN){$('#verifyCoordinates').checked=false;}
+      return {matched,teeN,outlineN,edgesN,midN,disagree,hazardN,notes:perHole};
+    }
+    async function autoMapCourseFromOSM(){
+      saveHoleToState();
+      const mids=Object.values(state.course.holes||{}).map(h=>h.pins?.MID).filter(mapPointOK);
+      const msg=$('#osmAutoMapStatus'),button=$('#osmAutoMap');
+      if(mids.length<3){msg.textContent='First import an API course with at least three mapped MID points.';return;}
+      const lat=mids.reduce((s,p)=>s+p.lat,0)/mids.length;
+      const lng=mids.reduce((s,p)=>s+p.lng,0)/mids.length;
+      const centre={lat,lng};
+      const farthest=Math.max(...mids.map(p=>gpsMeters(centre,p)));
+      const radius=Math.max(600,Math.min(4200,Math.round(farthest+500)));
+      if(farthest>3200){msg.textContent='The imported green points are too far apart to map safely. Check the course location.';return;}
+      if(!mapperPublishSecret){
+        mapperPublishSecret=prompt('Enter the Railway Mapper publishing token to access OpenStreetMap mapping (kept only in this page memory):')?.trim()||'';
+        if(!mapperPublishSecret)return;
+      }
+      button.disabled=true;
+      msg.textContent='Finding mapped golf holes and tee areas near the selected course…';
+      try{
+        const response=await fetch('/api/mapper/osm-features',{method:'POST',cache:'no-store',
+          headers:{'Content-Type':'application/json','x-mapper-publish-token':mapperPublishSecret},
+          body:JSON.stringify({lat,lng,radius})});
+        const data=await response.json();
+        if(!response.ok||!data.ok){if(response.status===401)mapperPublishSecret='';throw Error(data.error||'Map request failed');}
+        const outcome=suggestOSMGeometry(data.features,!!$('#osmOnlyMissing').checked);
+        const preview=outcome.notes.slice(0,7).join(' • ');
+        msg.textContent=`OSM matched ${outcome.matched}/${state.holeCount} hole routes. Added ${outcome.teeN} TEE, ${outcome.edgesN} FRONT/BACK, ${outcome.outlineN} curved outlines and mapped ${outcome.hazardN} hole hazards; switched ${outcome.midN} MID positions to mapped green centres (API reference retained). ${outcome.disagree} API MID positions differ from OSM greens. ${preview} ${outcome.notes.length>7?' …':''} All suggestions require satellite review. © OpenStreetMap contributors (ODbL).`;
+        if(!outcome.matched){
+          const routes=(data.features||[]).filter(f=>f.tags?.golf==='hole').length;
+          msg.textContent+=routes
+            ? ' '+routes+' nearby OSM routes found, but none matched the imported hole numbers and green coordinates. Check the selected course layout.'
+            : ' No mapped hole routes returned for this location.';
+          if(data.fallbackUnavailable)msg.textContent+=' Live map lookup was unavailable; try again later.';
+        }
+      }catch(e){msg.textContent=`Could not auto-map: ${e.message||e}. Existing course data unchanged.`;}
+      finally{button.disabled=false;}
+    }
+    $('#osmAutoMap').addEventListener('click',autoMapCourseFromOSM);
+    // AI fallback is a review-only import of WGS84 candidates. Never publish automatically.
+    let aiCandidates=[], aiCourseRef=null, aiPreviewLayer=null;
+    const aiStatus=$('#aiCandidateStatus'), aiList=$('#aiCandidateList');
+    function aiClearPreview(){
+      if(aiPreviewLayer){map.removeLayer(aiPreviewLayer);aiPreviewLayer=null;}
+    }
+    function aiContextHoles(){
+      return Object.entries(state.course.holes||{}).map(([number,h])=>({
+        hole:Number(number),par:h.par,stroke:h.stroke,
+        mid:mapPointOK(h.pins?.MID)?h.pins.MID:null,
+        tee:mapPointOK(h.pins?.TEE)?h.pins.TEE:null,
+        lengthM:Number(h.apiMeters)|| (Number(h.apiYards)?Number(h.apiYards)*.9144:null)
+      }));
+    }
+    $('#aiExportContext').onclick=()=>{
+      saveHoleToState();
+      const holes=aiContextHoles();
+      if(!holes.some(h=>h.mid)){aiStatus.textContent='Import a course with MID points first.';return;}
+      const payload={schema:'driveden-ai-context-v1',courseName:$('#courseName').value.trim(),holes};
+      const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+      const a=document.createElement('a');a.href=url;a.download='driveden-ai-context.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    };
+    function aiPolygonArea(points){
+      const xy=planarPts(points).pts;return Math.abs(xy.reduce((sum,p,i)=>{const q=xy[(i+1)%xy.length];return sum+p.x*q.y-q.x*p.y;},0))/2;
+    }
+    function aiContains(point,points){
+      let inside=false;for(let i=0,j=points.length-1;i<points.length;j=i++){
+        const a=points[i],b=points[j];
+        if((a.lat>point.lat)!==(b.lat>point.lat)&&point.lng<(b.lng-a.lng)*(point.lat-a.lat)/(b.lat-a.lat)+a.lng)inside=!inside;
+      }return inside;
+    }
+    function aiCentre(points){
+      const n=points.length;return {lat:points.reduce((s,p)=>s+p.lat,0)/n,lng:points.reduce((s,p)=>s+p.lng,0)/n};
+    }
+    function aiReadCandidates(data){
+      if(data.type!=='FeatureCollection'||!Array.isArray(data.features)||data.features.length>3000)throw Error('Expected a GeoJSON FeatureCollection with at most 3000 features.');
+      if(data.crs && !/4326|CRS84/i.test(JSON.stringify(data.crs)))throw Error('GeoJSON must use WGS84 longitude/latitude.');
+      if(!data.provenance?.source)throw Error('Missing imagery source and licence provenance.');
+      const mids=aiContextHoles().map(h=>h.mid).filter(Boolean);
+      if(!mids.length)throw Error('Import a course first.');
+      const out=[];
+      for(const [index,f] of data.features.entries()){
+        const kind=f.properties?.kind;
+        if(!['green','tee','fairway','bunker','water'].includes(kind))continue;
+        const rings=f.geometry?.type==='Polygon'?[f.geometry.coordinates?.[0]]:f.geometry?.type==='MultiPolygon'?f.geometry.coordinates.map(p=>p[0]):[];
+        for(const [part,ring] of rings.entries()){
+          if(!Array.isArray(ring)||ring.length<4||ring.length>10000)continue;
+          if(!ring.every(p=>Array.isArray(p)&&typeof p[0]==='number'&&typeof p[1]==='number'&&mapPointOK({lng:p[0],lat:p[1]})))continue;
+          const points=ring.map(p=>({lng:p[0],lat:p[1]}));
+          if(gpsMeters(points[0],points.at(-1))>0.1)continue;
+          points.pop();
+          const area=aiPolygonArea(points),centre=aiCentre(points);
+          if(!Number.isFinite(area)||area<3||area>100000||!mids.some(m=>gpsMeters(m,centre)<1200))continue;
+          out.push({id:'ai-'+index+'-'+part,kind,points,centre,area,score:Number(f.properties?.confidence)||0,source:String(data.provenance.source).slice(0,500)});
+        }
+      }
+      return out;
+    }
+    function aiApply(candidate,holeNumber){
+      if(aiCourseRef!==state.course||String(state.hole)!==String(holeNumber))return;
+      const h=state.course.holes[String(holeNumber)],mid=h?.pins?.MID;
+      if(!h||!mapPointOK(mid))return;
+      if(candidate.kind==='bunker'||candidate.kind==='water'){
+        if(!confirm('Add this reviewed '+candidate.kind+' to Hole '+holeNumber+'?'))return;
+        h.hazards=Array.isArray(h.hazards)?h.hazards:[];
+        if(h.hazards.some(x=>x.id===candidate.id)){aiStatus.textContent='Candidate already added.';return;}
+        h.hazards.push({id:candidate.id,kind:candidate.kind,points:candidate.points,manual:true,source:'AI reviewed candidate'});
+      }else if(candidate.kind==='tee'){
+        if(mapPointOK(h.pins.TEE)){aiStatus.textContent='Existing TEE preserved. Edit it manually if necessary.';return;}
+        if(candidate.area>1800||candidate.area<15){aiStatus.textContent='Tee candidate outside experimental size limits.';return;}
+        if(!confirm('Use candidate centre as an estimated TEE for Hole '+holeNumber+'?'))return;
+        h.pins.TEE=candidate.centre;
+      }else if(candidate.kind==='green'){
+        if(!mapPointOK(h.pins.TEE)||!aiContains(mid,candidate.points)){aiStatus.textContent='Green must contain the existing MID and have a mapped TEE before suggesting edges.';return;}
+        const t=h.pins.TEE, mx=111320*Math.cos(mid.lat*Math.PI/180),my=111132;
+        const dx=(mid.lng-t.lng)*mx,dy=(mid.lat-t.lat)*my,len=Math.hypot(dx,dy);
+        if(len<10||candidate.area<30||candidate.area>3500){aiStatus.textContent='Green geometry outside experimental limits.';return;}
+        const ux=dx/len,uy=dy/len;
+        const projections=candidate.points.map(p=>(p.lng-mid.lng)*mx*ux+(p.lat-mid.lat)*my*uy);
+        const front=Math.min(...projections),back=Math.max(...projections);
+        if(front>=0||back<=0||back-front>100){aiStatus.textContent='Green edge estimates failed validation.';return;}
+        if(mapPointOK(h.pins.FRONT)&&mapPointOK(h.pins.BACK)){aiStatus.textContent='Existing FRONT and BACK preserved.';return;}
+        if(!confirm('Suggest missing FRONT/BACK from this green boundary? Existing MID stays unchanged.'))return;
+        if(!mapPointOK(h.pins.FRONT))h.pins.FRONT={lat:mid.lat+front*uy/my,lng:mid.lng+front*ux/mx};
+        if(!mapPointOK(h.pins.BACK))h.pins.BACK={lat:mid.lat+back*uy/my,lng:mid.lng+back*ux/mx};
+        h.greenEdgesEstimated=true;
+      }else return;
+      state.course.mappingSources={...(state.course.mappingSources||{}),ai:{source:candidate.source,reviewRequired:true}};
+      $('#verifyCoordinates').checked=false;
+      if(state.course.verification)state.course.verification.coordinatesChecked=false;
+      aiClearPreview();loadHoleToUI();renderWholeCourseOverview();updateMappingCompleteness();aiRenderCandidates();
+    }
+    function aiRenderCandidates(){
+      aiList.replaceChildren();aiClearPreview();
+      if(aiCourseRef!==state.course){aiCandidates=[];aiCourseRef=null;aiStatus.textContent='No AI candidates loaded for this course.';return;}
+      const h=state.course.holes[String(state.hole)],mid=h?.pins?.MID;
+      if(!mapPointOK(mid))return;
+      const length=Number(h.apiMeters)||(Number(h.apiYards)*.9144)||600;
+      const nearby=aiCandidates.filter(c=>{
+        const d=gpsMeters(mid,c.centre);
+        if(c.kind==='green')return d<65&&c.area>=30&&c.area<=3500;
+        if(c.kind==='tee')return d>=Math.max(25,length*.35)&&d<=length*1.25+50&&c.area>=15&&c.area<=1800;
+        return d<=Math.max(120,length+100);
+      }).sort((a,b)=>b.score-a.score).slice(0,60);
+      aiStatus.textContent=aiCandidates.length+' imported candidates; '+nearby.length+' near Hole '+state.hole+'. Review each on the map.';
+      for(const candidate of nearby){
+        const row=document.createElement('div');row.style.cssText='display:flex;gap:6px;align-items:center;margin:5px 0';
+        const label=document.createElement('span');label.style.flex='1';label.textContent=candidate.kind+' · '+Math.round(candidate.area)+' m² · '+candidate.score.toFixed(2);
+        const preview=document.createElement('button');preview.type='button';preview.textContent='Preview';
+        preview.onclick=()=>{aiClearPreview();aiPreviewLayer=L.polygon(candidate.points.map(p=>[p.lat,p.lng]),{color:'#f59e0b',weight:3,fillOpacity:.25}).addTo(map);map.fitBounds(aiPreviewLayer.getBounds(),{padding:[45,45],maxZoom:19});};
+        row.append(label,preview);
+        if(candidate.kind!=='fairway'){
+          const apply=document.createElement('button');apply.type='button';apply.textContent='Accept';const holeNumber=state.hole;apply.onclick=()=>aiApply(candidate,holeNumber);row.append(apply);
+        }
+        aiList.append(row);
+      }
+    }
+    $('#aiChooseGeoJSON').onclick=()=>$('#aiGeoJSONFile').click();
+    $('#aiGeoJSONFile').onchange=async(e)=>{
+      const file=e.target.files?.[0];e.target.value='';if(!file)return;
+      try{
+        if(file.size>15*1024*1024)throw Error('File exceeds 15 MB.');
+        const courseAtStart=state.course;
+        const candidates=aiReadCandidates(JSON.parse(await file.text()));
+        if(courseAtStart!==state.course)throw Error('Course changed during import.');
+        aiCandidates=candidates;aiCourseRef=state.course;aiRenderCandidates();
+      }catch(err){aiStatus.textContent='AI import failed: '+err.message;}
+    };
+    $('#aiClearPreview').onclick=aiClearPreview;
+    window.ddAiRefresh=aiRenderCandidates;
+
+    function outlineFromTeeToBack(tee,back,widthM){
+      return smoothCorridor([tee,back],widthM);
+    }
+    function currentOutlineWidth(){return Math.max(20,Math.min(120,Number($('#autoOutlineWidth').value)||65));}
+    function saveAutoOutline(h,overwrite=false){
+      if(!h || (!overwrite && Array.isArray(h.outline) && h.outline.length>=3)) return false;
+      const tee=h.pins?.TEE, end=h.pins?.BACK||h.pins?.MID;
+      if(!mapPointOK(tee)||!mapPointOK(end))return false;
+      const controls=Array.isArray(h.outlineControlPoints)&&h.outlineControlPoints.length>=2?h.outlineControlPoints:[tee,end];
+      const shape=smoothCorridor(controls,currentOutlineWidth());
+      if(!shape) return false;
+      h.outlineControlPoints=controls;h.outlineWidthM=currentOutlineWidth();
+      h.outline=shape;h.outlineEstimated=true;h.outlineReviewed=false;
+      return true;
+    }
+    $('#autoOutlineWidth').addEventListener('change',()=>{
+      saveHoleToState();
+      const width=currentOutlineWidth();
+      $('#autoOutlineWidth').value=String(width);
+      let updated=0,skipped=0;
+      for(const h of Object.values(state.course.holes||{})){
+        if(!Array.isArray(h?.outlineControlPoints)||h.outlineControlPoints.length<2){skipped++;continue;}
+        const shape=smoothCorridor(h.outlineControlPoints,width);
+        if(!shape||shape.length<3){skipped++;continue;}
+        h.outlineWidthM=width;
+        h.outline=shape;
+        h.outlineReviewed=false;
+        updated++;
+      }
+      if(updated){
+        $('#verifyCoordinates').checked=false;
+        if(state.course.verification)state.course.verification.coordinatesChecked=false;
+        drawSavedOutline(state.course.holes[String(state.hole)]?.outline);
+        renderWholeCourseOverview();
+        updateMappingCompleteness();
+      }
+      $('#autoOutlineStatus').textContent=`Width adjusted to ${width} m for ${updated} holes. ${skipped} without smooth centreline controls left unchanged. Review before publishing.`;
+    });
+    $('#autoOutlineCurrent').addEventListener('click',()=>{
+      saveHoleToState();
+      const h=state.course.holes[String(state.hole)];
+      const has=h?.outline?.length>=3;
+      if(has&&!confirm('Replace current hole outline with a new approximate oval?')) return;
+      if(!saveAutoOutline(h,true)) return $('#autoOutlineStatus').textContent='Map TEE and MID/BACK first, or use Auto Map Course.';
+      loadHoleToUI();fitMapToCurrentHole();
+      $('#autoOutlineStatus').textContent=`Smooth outline generated for Hole ${state.hole}. Drag the 2–6 blue centreline controls and adjust width to match the satellite image.`;
+    });
+    $('#autoOutlineAll').addEventListener('click',()=>{
+      saveHoleToState();
+      let done=0,skipped=0;
+      for(const h of Object.values(state.course.holes||{})){
+        if(saveAutoOutline(h,false)) done++;
+        else skipped++;
+      }
+      loadHoleToUI();
+      $('#autoOutlineStatus').textContent=`Created ${done} smooth outlines; ${skipped} skipped (missing TEE/MID or existing outlines). Review each hole.`;
+    });
+    // Optional estimates ONLY. Never treat estimated green boundaries as surveyed data.
+    $('#suggestGreenEdges').addEventListener('click',()=>{
+      saveHoleToState();
+      const h=state.course.holes[String(state.hole)];
+      if(!mapPointOK(h?.pins?.TEE)||!mapPointOK(h?.pins?.MID)){
+        $('#autoOutlineStatus').textContent='Map TEE and MID first to suggest green edges.';return;
+      }
+      if((h.pins.FRONT||h.pins.BACK)&&!confirm('Replace existing FRONT/BACK with estimates?'))return;
+      const t=h.pins.TEE,m=h.pins.MID;
+      const mLat=111132,mLng=111320*Math.cos(Number(m.lat)*Math.PI/180);
+      const dx=(m.lng-t.lng)*mLng,dy=(m.lat-t.lat)*mLat,len=Math.hypot(dx,dy);
+      if(len<25)return $('#autoOutlineStatus').textContent='TEE and MID are too close for a reliable estimate.';
+      const ux=dx/len,uy=dy/len,edge=12;
+      h.pins.FRONT={lat:m.lat-edge*uy/mLat,lng:m.lng-edge*ux/mLng};
+      h.pins.BACK ={lat:m.lat+edge*uy/mLat,lng:m.lng+edge*ux/mLng};
+      h.greenEdgesEstimated=true;
+      $('#verifyCoordinates').checked=false;
+      loadHoleToUI();
+      $('#autoOutlineStatus').textContent='FRONT/BACK ±12 m suggested from TEE→MID direction. Move both markers to the actual green edges; these are estimates.';
+    });
+    function mappingGaps(){
+      saveHoleToState();
+      const keys=Object.keys(state.course.holes||{}).map(Number).filter(Number.isFinite);
+      const count=Math.max(0,...keys);
+      const problems=[];let complete=0;
+      if(![9,18,27,36].includes(count)) problems.push('select a complete 9/18/27/36-hole course');
+      for(let i=1;i<=count;i++){
+        const h=state.course.holes[String(i)];
+        if(!h){problems.push(`H${i}: missing`);continue;}
+        const missing=['TEE','FRONT','MID','BACK'].filter(k=>!mapPointOK(h.pins?.[k]));
+        if(!Array.isArray(h.outline)||h.outline.length<6) missing.push('OUTLINE');
+        if(!Number.isInteger(h.par)||h.par<3||h.par>6) missing.push('PAR');
+        if(!Number.isInteger(h.stroke)||h.stroke<1||h.stroke>count) missing.push('SI');
+        if(missing.length) problems.push(`H${i}: ${missing.join('/')}`);
+        else complete++;
+      }
+      return {count,complete,problems};
+    }
+    function updateMappingCompleteness(){
+      const el=$('#mappingCompleteness'); if(!el)return;
+      const {count,complete,problems}=mappingGaps();
+      el.textContent=`Mapped: ${complete}/${count||'—'} holes complete. `+(problems.length?problems.slice(0,6).join(' • ')+(problems.length>6?` • +${problems.length-6} more`:''):'Ready for review & publishing.');
+    }
+    function syncVerificationUI(){
+      const v=state.course.verification||{};
+      $('#scorecardSource').value=v.scorecardSource||'';
+      $('#verifyCoordinates').checked=!!v.coordinatesChecked;
+      $('#verifyScorecard').checked=!!v.scorecardChecked;
+      updateMappingCompleteness();
+      refreshSIAvailability();
+    }
+    // ===== Bulk Stroke Index editor =====
+    const strokeIndexMessage=$('#strokeIndexStatus');
+    function showVerifiedSIOptions(obj){
+      const options=obj.mapperVerifiedSI?.options||[];
+      const row=$('#verifiedSIRow'),select=$('#verifiedSISelect');
+      select.replaceChildren();
+      row.style.display=options.length>1?'':'none';
+      $('#bulkStrokeIndexes').value='';
+      if(options.length>1){
+        const placeholder=document.createElement('option');
+        placeholder.value='';placeholder.textContent='Choose the tee / gender allocation';select.append(placeholder);
+        options.forEach((o,i)=>{const item=document.createElement('option');item.value=String(i);item.textContent=o.label;select.append(item);});
+      }
+      if(obj.mapperVerifiedSI?.applied){
+        $('#bulkStrokeIndexes').value=Array.from({length:18},(_,i)=>obj.holes[String(i+1)].stroke).join(', ');
+        strokeIndexMessage.textContent='Verified Stroke Indexes automatically populated for all 18 holes.';
+      }else if(options.length>1){strokeIndexMessage.textContent='Verified scorecards available. Choose the appropriate tee / gender allocation.';}
+    }
+    function applyVerifiedSI(option){
+      if(!option||state.holeCount!==18)return;
+      const nums=parseStrokeIndexSequence(option.numbers.join(','),18);
+      saveHoleToState();
+      if(!Array.from({length:18},(_,i)=>state.course.holes[String(i+1)]).every(Boolean))return;
+      nums.forEach((si,i)=>state.course.holes[String(i+1)].stroke=si);
+      state.course.mapperVerifiedSI.applied=true;
+      $('#holeStroke').value=String(state.course.holes[String(state.hole)].stroke);
+      $('#bulkStrokeIndexes').value=nums.join(', ');
+      $('#scorecardSource').value='Verified course scorecard (2026-10-15)';
+      $('#verifyScorecard').checked=false;
+      state.course.verification={...(state.course.verification||{}),scorecardChecked:false,scorecardSource:$('#scorecardSource').value};
+      renderWholeCourseOverview();updateMappingCompleteness();refreshSIAvailability();
+      strokeIndexMessage.textContent='Verified Stroke Indexes populated for all 18 holes.';
+    }
+    $('#verifiedSISelect').addEventListener('change',()=>{
+      const v=$('#verifiedSISelect').value;if(v==='')return;
+      applyVerifiedSI(state.course.mapperVerifiedSI?.options?.[Number(v)]);
+    });
+    const GEORGE_HISTORIC_STROKES=[9,7,3,17,11,15,1,13,5,6,10,8,18,16,14,12,4,2];
+    function parseStrokeIndexSequence(text,count){
+      const tokens=String(text||'').trim().split(/[\s,;|]+/).filter(Boolean);
+      if(tokens.length!==count)throw Error('Enter exactly '+count+' stroke indexes in hole order. Found '+tokens.length+'.');
+      const numbers=tokens.map(x=>Number(x));
+      if(numbers.some(x=>!Number.isInteger(x)||x<1||x>count))
+        throw Error('Each stroke index must be a whole number from 1 to '+count+'.');
+      if(new Set(numbers).size!==count)
+        throw Error('Stroke indexes must be unique: include every number from 1 to '+count+' once.');
+      return numbers;
+    }
+    function applyStrokeIndexSequence(numbers,source='Manual scorecard entry'){
+      saveHoleToState();
+      let existing=0,updated=0;
+      for(let i=1;i<=numbers.length;i++){
+        const h=state.course.holes[String(i)];
+        if(!h)throw Error('Hole '+i+' has not been imported. Import the course first.');
+        if(Number.isInteger(h.stroke)&&h.stroke>=1&&h.stroke<=numbers.length)existing++;
+      }
+      if(existing && !confirm(existing+' hole(s) already have a Stroke Index. Replace the complete '+numbers.length+'-hole SI sequence with your reviewed scorecard?'))return false;
+      for(let i=1;i<=numbers.length;i++){
+        const h=state.course.holes[String(i)];
+        if(h.stroke!==numbers[i-1]){h.stroke=numbers[i-1];updated++;}
+      }
+      $('#holeStroke').value=String(state.course.holes[String(state.hole)]?.stroke??'');
+      $('#verifyScorecard').checked=false;
+      state.course.verification={...(state.course.verification||{}),scorecardChecked:false};
+      renderWholeCourseOverview();
+      updateMappingCompleteness();
+      refreshSIAvailability();
+      strokeIndexMessage.textContent=updated+' stroke indexes updated ('+source+'). Existing map geometry preserved. Verify against the current club scorecard, enter your source, and tick the scorecard verification checkbox before publishing.';
+      return true;
+    }
+    $('#fillStrokeIndexes').addEventListener('click',()=>{
+      try {
+        const values=parseStrokeIndexSequence($('#bulkStrokeIndexes').value,state.holeCount);
+        applyStrokeIndexSequence(values);
+      } catch(e){strokeIndexMessage.textContent=e.message||'Invalid stroke index sequence.';}
+    });
+    $('#georgeStrokeIndexes').addEventListener('click',()=>{
+      if(!/\bgeorge\b/i.test($('#courseName').value)){
+        strokeIndexMessage.textContent='The historic George reference is only for George Golf Club. Use the current scorecard for this course.';
+        return;
+      }
+      $('#bulkStrokeIndexes').value=GEORGE_HISTORIC_STROKES.join(', ');
+      strokeIndexMessage.textContent='Historical George Golf Club scorecard loaded into the input ONLY, not applied. This older scorecard differs from another published version. Confirm the current official indexes before applying.';
+    });
+    $('#fetchStrokeIndexes').addEventListener('click',async()=>{
+      const id=Number(state.course.course?.apiSourceId||state.course.course?.apiCourseId||state.course.importedFromApi?.sourceId);
+      if(!Number.isSafeInteger(id)||id<=0){
+        strokeIndexMessage.textContent='This course has no Golf Courses API source ID. Paste its official stroke indexes instead.';
+        return;
+      }
+      const btn=$('#fetchStrokeIndexes');
+      btn.disabled=true;
+      strokeIndexMessage.textContent='Checking the source API scorecard for available stroke indexes…';
+      try{
+        const response=await fetch('/api/course-library/course',{method:'POST',cache:'no-store',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+        const json=await response.json();
+        if(!response.ok||!json.ok)throw Error(json.error||'API lookup failed');
+        const nums=Array.from({length:state.holeCount},(_,i)=>json.course?.holes?.[String(i+1)]?.stroke);
+        if(nums.some(x=>!Number.isInteger(x)||x<1||x>state.holeCount)||new Set(nums).size!==state.holeCount){
+          strokeIndexMessage.textContent='The API does not have a complete, consistent '+state.holeCount+'-hole SI set. Use the official club scorecard with the bulk entry tool.';
+          return;
+        }
+        $('#bulkStrokeIndexes').value=nums.join(', ');
+        strokeIndexMessage.textContent='Found '+nums.length+' API stroke indexes ('+(json.course?.apiData?.strokeTeeName||json.course?.apiData?.teeName||'tee not specified')+'). Review against the current club scorecard, then click Apply Full SI Set.';
+      }catch(e){strokeIndexMessage.textContent=e.message||'Could not retrieve the API scorecard.';}
+      finally{btn.disabled=false;}
+    });
+    // ===== End bulk SI editor =====
+
+    // ===== Universal scorecard SI recognition — no outside-site scraping =====
+    function refreshSIAvailability(){
+      const count=state.holeCount;
+      const holes=state.course.holes||{};
+      const filled=Array.from({length:count},(_,i)=>holes[String(i+1)]?.stroke)
+        .filter(si=>Number.isInteger(si)&&si>=1&&si<=count);
+      const unique=new Set(filled).size;
+      const complete=filled.length===count&&unique===count;
+      const availability=$('#siAvailability');
+      const verified=complete&&count===18&&state.course.mapperVerifiedSI?.applied&&state.course.mapperVerifiedSI.options.some(o=>o.numbers.every((si,i)=>holes[String(i+1)]?.stroke===si));
+      if(availability)availability.textContent=complete
+        ? (verified?'✓ Verified Stroke Indexes — all '+count+' holes populated.':'✓ SI available for all '+count+' holes. Review against club scorecard before publishing.')
+        : 'Missing Stroke Index: '+filled.length+'/'+count+' holes have SI. Use the scorecard reader below.';
+      return complete;
+    }
+    let siCandidateList=[];
+    function showSICandidate(candidateIndex){
+      const candidate=siCandidateList[candidateIndex];
+      if(!candidate)return;
+      $('#bulkStrokeIndexes').value=candidate.numbers.join(', ');
+      strokeIndexMessage.textContent='Detected '+candidate.numbers.length+' SI values from '+candidate.description+
+        '. NOT applied yet. Check the selected tee allocation and each hole against your current scorecard, then click Apply Full SI Set.';
+    }
+    function loadSICandidates(text,origin){
+      if(!window.DriveDenScorecardReader)throw Error('Scorecard reader unavailable. Refresh the Mapper.');
+      const candidates=window.DriveDenScorecardReader.collectCandidates(text,state.holeCount);
+      if(!candidates.length){
+        $('#siCandidateRow').style.display='none';
+        strokeIndexMessage.textContent='Could not reliably find a complete '+state.holeCount+'-hole SI allocation in this scorecard. Check the recognised text or copy the SI row into the bulk field. No course values were changed.';
+        return false;
+      }
+      siCandidateList=candidates.map(c=>({...c,description:origin+' — '+c.description}));
+      const select=$('#siCandidateSelect');
+      select.replaceChildren();
+      for(const [i,c] of siCandidateList.entries())select.add(new Option(c.description,i));
+      $('#siCandidateRow').style.display='';
+      select.value='0';
+      showSICandidate(0);
+      return true;
+    }
+    $('#siCandidateSelect').addEventListener('change',e=>showSICandidate(Number(e.target.value)));
+    $('#siReadPastedText').addEventListener('click',()=>{
+      loadSICandidates($('#siScorecardText').value,'Pasted scorecard text');
+    });
+    $('#siFindScorecard').addEventListener('click',()=>{
+      const club=$('#courseName').value.trim();
+      if(!club){strokeIndexMessage.textContent='Import or name a course first.';return;}
+      const url='https://www.google.com/search?q='+encodeURIComponent(club+' official scorecard stroke index pdf');
+      window.open(url,'_blank','noopener,noreferrer');
+      strokeIndexMessage.textContent='Find a current club scorecard, then download its PDF/photo or paste its table here. The Mapper reads the file locally.';
+    });
+    $('#siReadScorecardFile').addEventListener('click',async()=>{
+      const input=$('#siScorecardFile'),file=input.files?.[0];
+      if(!file){strokeIndexMessage.textContent='Select a club scorecard photo or PDF first.';return;}
+      const button=$('#siReadScorecardFile');
+      button.disabled=true;
+      strokeIndexMessage.textContent='Reading '+file.name+' locally…';
+      try{
+        const text=await window.DriveDenScorecardReader.readFile(file,msg=>strokeIndexMessage.textContent=msg);
+        $('#siScorecardText').value=text.slice(0,50000);
+        const success=loadSICandidates(text,file.name.slice(0,100));
+        if(success&& !$('#scorecardSource').value.trim()){
+          $('#scorecardSource').value='Club scorecard file: '+file.name.slice(0,130);
+        }
+        if(!success){
+          strokeIndexMessage.textContent+=' The recognised text has been placed in “paste scorecard text” for checking and editing.';
+        }
+      }catch(e){
+        strokeIndexMessage.textContent='Scorecard could not be read: '+(e.message||e)+'. You can still copy/paste the SI row manually.';
+      }finally{button.disabled=false;}
+    });
+    // ===== End universal scorecard reader =====
+
+    const publishMessage=$('#publishStatus');
+    let mapperPublishSecret=''; // memory only; not stored in localStorage or URL
+    async function refreshPublishedCourses(){
+      const select=$('#publishedCourseSelect');
+      select.replaceChildren(new Option('Published courses…',''));
+      try{
+        const res=await fetch('/api/enhanced-courses',{cache:'no-store'});
+        const data=await res.json();if(!res.ok||!data.ok)throw Error(data.error||'Could not load courses');
+        (data.courses||[]).forEach(c=>select.add(new Option(c.name,c.id)));
+      }catch(e){publishMessage.textContent=e.message;}
+    }
+    $('#refreshPublishedCourses').addEventListener('click',refreshPublishedCourses);
+    $('#loadPublishedCourse').addEventListener('click',async()=>{
+      const id=$('#publishedCourseSelect').value;
+      if(!id)return;
+      if(!confirm('Load published course into Mapper? Export or save your existing draft first.'))return;
+      try{
+        const res=await fetch(`/courses/${encodeURIComponent(id)}.json`,{cache:'no-store'});
+        if(!res.ok)throw Error('Could not load this course');
+        loadCourseObject(await res.json(),'Published DriveDen course');
+        syncVerificationUI();
+      }catch(e){publishMessage.textContent=e.message;}
+    });
+    $('#publishEnhanced').addEventListener('click',async()=>{
+      const b=$('#publishEnhanced');
+      const {count,complete,problems}=mappingGaps();
+      if(problems.length||count!==complete){
+        publishMessage.textContent='Incomplete mapping: '+problems.slice(0,7).join(' • ');
+        return;
+      }
+      if(!$('#verifyCoordinates').checked||!$('#verifyScorecard').checked||!$('#scorecardSource').value.trim()){
+        publishMessage.textContent='Review the mapping and scorecard, tick both checks and enter the scorecard source.';
+        return;
+      }
+      if(!confirm(`Publish ${$('#courseName').value||'this course'} (${count} holes) into the DriveDen Enhanced library? You will be asked to confirm if an existing course matches.`))return;
+      if(!mapperPublishSecret){
+        mapperPublishSecret=prompt('Enter your Railway MAPPER_PUBLISH_TOKEN (not your API key):')||'';
+      }
+      if(!mapperPublishSecret)return;
+      b.disabled=true;publishMessage.textContent='Publishing verified course…';
+      try{
+        const data=collectCourse();
+        data.verification={coordinatesChecked:true,scorecardChecked:true,
+          scorecardSource:$('#scorecardSource').value.trim(),checkedAt:new Date().toISOString()};
+        const publish=async(replaceCourseId)=>{
+          const res=await fetch('/api/mapper/publish',{method:'POST',cache:'no-store',headers:{
+            'Content-Type':'application/json','x-mapper-publish-token':mapperPublishSecret
+          },body:JSON.stringify({course:data,replaceCourseId})});
+          return {res,result:await res.json().catch(()=>({}))};
+        };
+        let {res,result}=await publish();
+        if(res.status===409&&Array.isArray(result.duplicates)&&result.duplicates.length){
+          const options=result.duplicates;
+          let chosen=options[0];
+          if(options.length>1){
+            const choice=prompt('Multiple existing versions found. Enter the number of the version to replace (other versions will be kept):\n'+options.map((o,i)=>`${i+1}. ${o.name} — ${o.id} — updated ${new Date(o.updatedAt).toLocaleString()}`).join('\n'));
+            if(choice===null){publishMessage.textContent='Publishing cancelled. No changes made.';return;}
+            chosen=options[Number(choice)-1];
+            if(!chosen)throw Error('Invalid version selection. No changes made.');
+          }
+          if(!confirm(`"${chosen.name}" already exists in DriveDen Enhanced. Replace this version? Its existing course ID will be retained.`)){
+            publishMessage.textContent='Publishing cancelled. No changes made.';return;
+          }
+          ({res,result}=await publish(chosen.id));
+        }
+        if(!res.ok||!result.ok)throw Error(result.error||'Publishing failed');
+        $('#courseId').value=result.id;state.course.course.id=result.id;
+        publishMessage.textContent=`${result.replaced?'Updated':'Published'} ${result.name} (${result.holes} holes). Search for it under DriveDen Enhanced Courses.`;
+        await refreshPublishedCourses();$('#publishedCourseSelect').value=result.id;
+      }catch(e){
+        if(/token|unauthor/i.test(e.message))mapperPublishSecret='';
+        publishMessage.textContent=e.message||'Publishing failed.';
+      }finally{b.disabled=false;}
+    });
+    refreshPublishedCourses();
+    // ===== END mapping tools =====
+
+    // Provider import leaves every manually mapped course untouched. Once
+    // imported, it uses the SAME JSON editor and download workflow as before.
+    const apiMapperSearch = $('#apiMapperSearch');
+    const apiMapperResults = $('#apiMapperResults');
+    const apiMapperStatus = $('#apiMapperStatus');
+    const apiMapperImportBtn = $('#apiMapperImportBtn');
+    let selectedApiMapperId = null;
+    let mapperApiPage = 0;
+    let mapperApiLastPage = 0;
+    let mapperApiQuery = '';
+    let mapperApiRequest = 0;
+    const apiMapperMoreBtn = $('#apiMapperMoreBtn');
+
+    async function mapperLibraryPost(endpoint, payload){
+      const res=await fetch(endpoint,{ method:'POST',cache:'no-store',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok || !data.ok) throw new Error(data.error || 'Golf course API unavailable');
+      return data;
+    }
+
+    async function mapperApiSearch(page=1){
+      const q=apiMapperSearch.value.trim();
+      if(q.length < 2){ apiMapperStatus.textContent='Enter at least two characters.'; return; }
+      const request=++mapperApiRequest;
+      if(page===1 || q!==mapperApiQuery){
+        selectedApiMapperId=null; apiMapperImportBtn.disabled=true;
+        apiMapperResults.replaceChildren();
+        mapperApiPage=0;
+      }
+      apiMapperMoreBtn.style.display='none';
+      apiMapperStatus.textContent=page===1?'Searching…':'Loading more…';
+      try{
+        const data=await mapperLibraryPost('/api/course-library/search',{q,page});
+        if(request !== mapperApiRequest) return;
+        mapperApiQuery=q; mapperApiPage=page;
+        mapperApiLastPage=Math.min(15, Number(data.meta?.last_page) || page);
+        const courses=Array.isArray(data.courses) ? data.courses : [];
+        apiMapperStatus.textContent=courses.length ? `${apiMapperResults.childElementCount+courses.length} results shown. Select a course to import.` : 'No matches found.';
+        apiMapperMoreBtn.style.display=mapperApiPage < mapperApiLastPage ? '' : 'none';
+        apiMapperMoreBtn.disabled=mapperApiPage >= mapperApiLastPage;
+        courses.forEach(c=>{
+          const b=document.createElement('button');
+          b.type='button';
+          b.style.cssText='display:block;text-align:left;width:100%;background:#f8fafc;border:1px solid #ddd;';
+          b.textContent=`${c.name || c.club || 'Golf Course'} — ${[c.city,c.state].filter(Boolean).join(', ')}`;
+          b.addEventListener('click',()=>{
+            selectedApiMapperId=Number(c.id);
+            apiMapperImportBtn.disabled=false;
+            apiMapperResults.querySelectorAll('button').forEach(x=>x.style.borderColor='#ddd');
+            b.style.borderColor='#16a34a';
+          });
+          apiMapperResults.append(b);
+        });
+      }catch(e){ apiMapperStatus.textContent=e.message || 'Search failed.'; }
+    }
+
+    $('#apiMapperSearchBtn').addEventListener('click',()=>mapperApiSearch(1));
+    apiMapperMoreBtn.addEventListener('click',()=>mapperApiSearch(mapperApiPage+1));
+    apiMapperSearch.addEventListener('input',()=>{ mapperApiRequest++; selectedApiMapperId=null; apiMapperImportBtn.disabled=true; apiMapperMoreBtn.style.display='none'; });
+    apiMapperSearch.addEventListener('keydown',e=>{ if(e.key==='Enter'){e.preventDefault(); mapperApiSearch(1);} });
+    apiMapperImportBtn.addEventListener('click',async()=>{
+      if(!Number.isSafeInteger(selectedApiMapperId)) return;
+      const existing = !!($('#courseName').value.trim() || Object.keys(state.course?.holes || {}).length);
+      if(existing && !confirm('Replace the CURRENT mapper draft with this API course? Save/export your current draft first.')) return;
+      apiMapperImportBtn.disabled=true;
+      apiMapperStatus.textContent='Importing scorecard and available green coordinates…';
+      try{
+        const data=await mapperLibraryPost('/api/course-library/course',{id:selectedApiMapperId,verifiedSI:true});
+        const imported=data.course;
+        const name=String(imported.course?.name || 'Golf Course');
+        const slug=name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,42);
+        imported.course.id=`api-${selectedApiMapperId}-${slug || 'course'}`;
+        imported.course.pin='';
+        imported.course.apiSourceId=selectedApiMapperId;
+        // This is now an ENHANCED mapper draft, not a GPS API-only course.
+        delete imported.apiMode;
+        imported.importedFromApi={ provider:'golfcoursesapi', sourceId:selectedApiMapperId };
+        imported.verification={coordinatesChecked:false,scorecardChecked:false,scorecardSource:imported.mapperVerifiedSI?.applied?'Verified course scorecard (2026-10-15)':''};
+        loadCourseObject(imported,'Golf Courses API');
+        const pos=imported.course?.location;
+        if(pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lng) && !Object.values(imported.holes).some(h=>h.pins?.MID)){
+          map.setView([pos.lat,pos.lng],16);
+        }
+        const isSIReady=refreshSIAvailability();
+        apiMapperStatus.textContent=`Imported ${name}. ${imported.mapperVerifiedSI?.applied?'Verified Stroke Indexes loaded automatically.':imported.mapperVerifiedSI?.options?.length>1?'Choose a verified scorecard allocation.':isSIReady?'Stroke indexes loaded from API.':'Stroke indexes incomplete — use the Scorecard Reader before publishing.'} Add missing TEE, FRONT, BACK and outlines.`;
+      }catch(e){ apiMapperStatus.textContent=e.message || 'Import failed.'; }
+      finally{ apiMapperImportBtn.disabled=false; }
+    });
+
+    $('#importJson').addEventListener('click', ()=> $('#importJsonFile').click());
+    $('#importJsonFile').addEventListener('change', (e)=>{
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try{
+          const obj = JSON.parse(reader.result);
+          loadCourseObject(obj, file.name || 'Course JSON');
+        }catch(_){
+          alert('Failed to import JSON file.');
+        } finally {
+          e.target.value = '';
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    // --- Save / Load Course ---
+    function collectCourse(){
+      state.course.course.id = ($('#courseId').value || '').trim();
+      state.course.course.name = ($('#courseName').value || '').trim();
+      state.course.course.pin = ($('#coursePin').value || '').trim().toUpperCase();
+      state.course.esriTileMaxZoom = getEsriTileMaxZoom();
+      state.course.verification = { ...(state.course.verification||{}),
+        coordinatesChecked:!!$('#verifyCoordinates').checked,
+        scorecardChecked:!!$('#verifyScorecard').checked,
+        scorecardSource:$('#scorecardSource').value.trim() };
+      if (state.course.imagery && state.course.imagery.type === 'esri-wayback') {
+        state.course.imagery.tileMaxZoom = getEsriTileMaxZoom();
+      }
+      return state.course;
+    }
+
+    $('#holePar').addEventListener('change',()=>{ $('#verifyScorecard').checked=false;saveHoleToState(); updateMappingCompleteness(); });
+    $('#holeStroke').addEventListener('change',()=>{ $('#verifyScorecard').checked=false;saveHoleToState(); updateMappingCompleteness(); });
+    $('#saveHole').addEventListener('click', ()=>{
+      saveHoleToState();
+    });
+
+    $('#clearHole').addEventListener('click', ()=>{
+      if (!confirm('Clear all pins for this hole?')) return;
+      const hKey=String(state.hole);
+      state.course.holes[hKey] = { par:4, stroke:1, pins:{} };
+      loadHoleToUI();
+      status(`Hole ${hKey} cleared`);
+    });
+
+    $('#downloadJson').addEventListener('click', ()=>{
+      saveHoleToState();
+      const obj = collectCourse();
+      if (!obj.course.id){ alert('Please enter a Course ID (file name)'); return; }
+      const blob = new Blob([JSON.stringify(obj,null,2)], { type:'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${obj.course.id}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      status('Course JSON downloaded');
+    });
+
+    const LOCAL_KEY = 'tl_mapper_draft';
+    $('#saveLocal').addEventListener('click', ()=>{
+      saveHoleToState();
+      collectCourse();
+      localStorage.setItem(LOCAL_KEY, JSON.stringify(state.course));
+      status('Saved to local storage');
+    });
+    $('#loadLocal').addEventListener('click', ()=>{
+      try{
+        const raw = localStorage.getItem(LOCAL_KEY);
+        if (!raw) return alert('No local save found');
+        const obj = JSON.parse(raw);
+        state.course = obj;
+        applySavedCourseImagery();
+        $('#courseId').value = obj.course?.id || '';
+        $('#courseName').value = obj.course?.name || '';
+        $('#coursePin').value = obj.course?.pin || '';
+        ensureCoursePin();
+        const most = Math.max(...Object.keys(obj.holes||{}).map(k=>+k).filter(n=>Number.isFinite(n)));
+        const inferredCount = Number.isFinite(most) ? Math.max(most, 18) : 18;
+        $('#holeCount').value = String(inferredCount);
+        state.holeCount = inferredCount;
+        fillHoleDropdown(inferredCount);
+        state.hole = 1;
+        $('#holeNo').value = '1';
+        loadHoleToUI();
+        if(state.allHolesVisible)fitMapToEntireCourse();
+        syncVerificationUI();
+        refreshSIAvailability();
+        status('Local save loaded');
+      }catch(e){
+        alert('Failed to load local save');
+      }
+    });
+
+    // Fit map to current hole markers on first ready (if any)
+    map.whenReady(()=> setTimeout(()=>{
+      const h = state.course.holes[String(state.hole)];
+      if (h && h.pins){
+        const list = [];
+        ['TEE','FRONT','MID','BACK','TOILET'].forEach(k=>{ if(h.pins[k]) list.push([h.pins[k].lat,h.pins[k].lng]); });
+        (h.pins.TAPS||[]).forEach(t=> list.push([t.lat,t.lng]));
+        if (list.length){ map.fitBounds(L.latLngBounds(list), { padding:[40,40] }); }
+      }
+    }, 300));
+  </script>
+</body>
+</html>
