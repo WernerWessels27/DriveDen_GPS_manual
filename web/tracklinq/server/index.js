@@ -25,7 +25,7 @@ app.set('trust proxy', 1);
 const defaultJsonParser=express.json();
 app.use((req,res,next)=>{
   // The authenticated Mapper publishing route has its own larger bounded parser.
-  if(req.method==='POST' && req.path==='/api/mapper/publish')return next();
+  if(req.method==='POST' && ['/api/mapper/publish','/api/mapper/ai-segment'].includes(req.path))return next();
   return defaultJsonParser(req,res,next);
 });
 app.use(morgan("tiny"));
@@ -371,6 +371,46 @@ app.post('/api/mapper/ai-cancel-test',enhancedAdminAuth,async(req,res)=>{
     if(aiSmokeJob===id)aiSmokeJob=null;
     res.json({ok:true,id,status:result.status||'Cancellation requested'});
   }catch(e){res.status(502).json({ok:false,error:e.message});}
+});
+// Licensed imagery segmentation, authenticated and bounded; no external URL fetches.
+let aiSegmentBusy=false, aiSegmentJob=null, aiSegmentLast=0;
+app.post('/api/mapper/ai-segment',enhancedAdminAuth,express.json({limit:'7.5mb'}),async(req,res)=>{
+  if(aiSegmentBusy)return res.status(409).json({ok:false,error:'Another AI mapping request is being submitted.'});
+  const {geotiff_base64,source,rights_confirmed}=req.body||{};
+  if(rights_confirmed!==true||typeof source!=='string'||!source.trim()||source.length>500||typeof geotiff_base64!=='string'||geotiff_base64.length>7000000||! /^[A-Za-z0-9+/]+={0,2}$/.test(geotiff_base64))return res.status(400).json({ok:false,error:'Licensed RGB GeoTIFF and imagery source required (maximum approximately 5 MB).'});
+  const signature=Buffer.from(geotiff_base64.slice(0,12),'base64').subarray(0,4).toString('hex');
+  if(!['49492a00','4d4d002a','49492b00','4d4d002b'].includes(signature))return res.status(400).json({ok:false,error:'Input does not appear to be a TIFF.'});
+  aiSegmentBusy=true;
+  try{
+    if(aiSegmentJob){
+      const previous=await aiRunpodRequest('status/'+aiSegmentJob);
+      if(['IN_QUEUE','IN_PROGRESS'].includes(previous.status))return res.status(409).json({ok:false,error:'A mapping job is already queued or running. Retrieve or cancel it before submitting another.'});
+      aiSegmentJob=null;
+    }
+    if(Date.now()-aiSegmentLast<60000)return res.status(429).json({ok:false,error:'Wait 60 seconds between mapping submissions.'});
+    const health=await aiRunpodRequest('health');
+    if((Number(health.jobs?.inQueue)||0)+(Number(health.jobs?.inProgress)||0)>0)return res.status(409).json({ok:false,error:'RunPod already has pending work. Do not submit duplicate jobs.'});
+    aiSegmentLast=Date.now();
+    const data=await aiRunpodRequest('run',{input:{action:'segment',geotiff_base64,source:source.trim(),rights_confirmed:true}});
+    if(!data.id||! /^[a-zA-Z0-9_-]{1,160}$/.test(data.id))throw Error('RunPod did not return a valid job ID.');
+    aiSegmentJob=data.id;
+    res.json({ok:true,id:data.id,status:data.status});
+  }catch(e){res.status(502).json({ok:false,error:String(e.message).slice(0,200)});}
+  finally{aiSegmentBusy=false;}
+});
+app.post('/api/mapper/ai-segment-status',enhancedAdminAuth,async(req,res)=>{
+  try{
+    const id=String(req.body?.id||'');
+    if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id))return res.status(400).json({ok:false,error:'Invalid mapping job ID.'});
+    const data=await aiRunpodRequest('status/'+id);
+    if(['COMPLETED','FAILED','CANCELLED','TIMED_OUT'].includes(data.status)&&aiSegmentJob===id)aiSegmentJob=null;
+    const output=data.output;
+    if(data.status==='COMPLETED'&&output?.type==='FeatureCollection'&&Array.isArray(output.features)&&output.features.length<=1000&&output.provenance?.source){
+      if(Buffer.byteLength(JSON.stringify(output))>12000000)throw Error('Result exceeds safe response limit.');
+      return res.json({ok:true,status:data.status,output});
+    }
+    res.json({ok:true,status:data.status,error:data.status==='COMPLETED'?'Worker returned no valid GeoJSON. Check input format and imagery rights.':data.status==='FAILED'?'Mapping worker failed; inspect RunPod logs.':undefined});
+  }catch(e){res.status(502).json({ok:false,error:String(e.message).slice(0,200)});}
 });
 app.post('/api/mapper/ai-health',enhancedAdminAuth,async(req,res)=>{
   try{
