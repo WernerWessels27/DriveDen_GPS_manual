@@ -307,6 +307,48 @@ const osmHosts = [
   {label:'overpass-api.de',url:'https://overpass-api.de/api/interpreter'}
 ];
 
+// Protected RunPod connection and smoke-test routes. Credentials stay server-side.
+let aiSmokeJob=null, aiLastSmoke=0;
+async function aiRunpodRequest(route, body){
+  const key=String(process.env.RUNPOD_API_KEY||'').trim();
+  const endpoint=String(process.env.RUNPOD_ENDPOINT_ID||'').trim();
+  if(!key||!/^[a-zA-Z0-9_-]{3,80}$/.test(endpoint))throw Error('RunPod credentials missing or endpoint ID invalid.');
+  const response=await fetch('https://api.runpod.ai/v2/'+endpoint+'/'+route,{
+    method:body?'POST':'GET',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+    ...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(25000)
+  });
+  if(!response.ok)throw Error('RunPod returned HTTP '+response.status+'. Check endpoint and API permissions.');
+  return await response.json();
+}
+app.post('/api/mapper/ai-health',enhancedAdminAuth,async(req,res)=>{
+  try{
+    const data=await aiRunpodRequest('health');
+    res.json({ok:true,jobs:data.jobs||null,workers:data.workers||null});
+  }catch(e){res.status(502).json({ok:false,error:e.message});}
+});
+app.post('/api/mapper/ai-smoke',enhancedAdminAuth,async(req,res)=>{
+  try{
+    if(aiSmokeJob){return res.json({ok:true,id:aiSmokeJob,reused:true});}
+    if(Date.now()-aiLastSmoke<60000)return res.status(429).json({ok:false,error:'Wait 60 seconds between smoke tests.'});
+    aiLastSmoke=Date.now();
+    const data=await aiRunpodRequest('run',{input:{action:'smoke'}});
+    if(!data.id||! /^[a-zA-Z0-9_-]{1,160}$/.test(data.id))throw Error('RunPod did not return a valid job ID.');
+    aiSmokeJob=data.id;
+    res.json({ok:true,id:data.id,status:data.status});
+  }catch(e){res.status(502).json({ok:false,error:e.message});}
+});
+app.post('/api/mapper/ai-smoke-status',enhancedAdminAuth,async(req,res)=>{
+  try{
+    const id=String(req.body?.id||'');
+    if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id))return res.status(400).json({ok:false,error:'Invalid job ID.'});
+    const data=await aiRunpodRequest('status/'+id);
+    if(['COMPLETED','FAILED','CANCELLED','TIMED_OUT'].includes(data.status)&&aiSmokeJob===id)aiSmokeJob=null;
+    const output=data.output;
+    res.json({ok:true,status:data.status,output:output&&typeof output==='object'?{ok:output.ok,gpu:output.gpu,detections:output.detections}:null,
+      error:data.status==='FAILED'?'Worker failed. Inspect the RunPod worker logs.':undefined});
+  }catch(e){res.status(502).json({ok:false,error:e.message});}
+});
+
 app.post('/api/mapper/osm-features', enhancedAdminAuth, async (req,res)=>{
   const lat = Number(req.body?.lat), lng = Number(req.body?.lng);
   const radius = Number(req.body?.radius);
