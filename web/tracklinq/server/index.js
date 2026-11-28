@@ -336,6 +336,25 @@ function aiSafeSummary(value,depth=0){
   const allowed=new Set(['id','name','status','state','phase','createdAt','updatedAt','startedAt','finishedAt','completedAt','buildStatus','deploymentStatus','workers','min','max','idleTimeout','gpu','pools','count','gpuCount','gpuIds','gpuTypeId','gpuTypeIds','workersMin','workersMax','items','data','results','releases','builds','rollout','active','ready','initializing','failed','total','isStale','commitSha','commitHash','branch','version','releaseId','buildId','endpoint','scalerType','scalerValue','executionTimeout','containerDiskInGb','type']);
   return Object.fromEntries(Object.entries(value).filter(([k])=>allowed.has(k)).map(([k,v])=>[k,aiSafeSummary(v,depth+1)]));
 }
+// Narrow administrative action: expand only the existing 24GB GPU pool.
+let aiPoolChangeBusy=false;
+app.post('/api/mapper/ai-expand-pool',enhancedAdminAuth,async(req,res)=>{
+  if(req.body?.confirm!==true)return res.status(400).json({ok:false,error:'Explicit confirmation required.'});
+  if(aiPoolChangeBusy)return res.status(409).json({ok:false,error:'GPU configuration update already running.'});
+  aiPoolChangeBusy=true;
+  try{
+    const current=await aiManagementGet('');
+    const pools=current.gpu?.pools;
+    if(current.name!=='DriveDen-AI-Engine'||current.gpu?.count!==1||current.workers?.min!==0||current.workers?.max!==1||!Array.isArray(pools)||!pools.includes('AMPERE_24')||pools.some(p=>!['AMPERE_24','ADA_24'].includes(p)))throw Error('Unexpected endpoint configuration. No change made.');
+    if(pools.includes('ADA_24'))return res.json({ok:true,pools,unchanged:true});
+    const key=String(process.env.RUNPOD_API_KEY||'').trim(),id=String(process.env.RUNPOD_ENDPOINT_ID||'').trim();
+    const response=await fetch('https://api.runpod.io/v2/serverless/'+id,{method:'PATCH',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({gpu:{count:1,pools:['AMPERE_24','ADA_24']}}),signal:AbortSignal.timeout(25000)});
+    if(!response.ok)throw Error('GPU configuration update returned HTTP '+response.status);
+    const updated=await aiManagementGet('');
+    res.json({ok:true,pools:updated.gpu?.pools||[],workers:{min:updated.workers?.min,max:updated.workers?.max}});
+  }catch(e){res.status(502).json({ok:false,error:String(e.message).slice(0,200)});}
+  finally{aiPoolChangeBusy=false;}
+});
 app.post('/api/mapper/ai-diagnostics',enhancedAdminAuth,async(req,res)=>{
   const calls=[['health',()=>aiRunpodRequest('health')],['endpoint',()=>aiManagementGet('')],['releases',()=>aiManagementGet('/releases')],['builds',()=>aiManagementGet('/builds')],['workers',()=>aiManagementGet('/workers')]];
   const results=await Promise.all(calls.map(async([name,fn])=>{
