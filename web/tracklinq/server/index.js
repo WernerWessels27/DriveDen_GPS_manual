@@ -320,6 +320,39 @@ async function aiRunpodRequest(route, body){
   if(!response.ok)throw Error('RunPod returned HTTP '+response.status+'. Check endpoint and API permissions.');
   return await response.json();
 }
+// Read-only management diagnostics. Never return raw configuration or environment secrets.
+async function aiManagementGet(suffix){
+  const key=String(process.env.RUNPOD_API_KEY||'').trim(),id=String(process.env.RUNPOD_ENDPOINT_ID||'').trim();
+  if(!key||!/^[a-zA-Z0-9_-]{3,80}$/.test(id))throw Error('RunPod credentials missing or invalid.');
+  const r=await fetch('https://api.runpod.io/v2/serverless/'+id+suffix,{headers:{Authorization:'Bearer '+key},signal:AbortSignal.timeout(15000)});
+  if(!r.ok)throw Error('Management API HTTP '+r.status);
+  return r.json();
+}
+function aiSafeSummary(value,depth=0){
+  if(depth>5||value==null)return null;
+  if(typeof value==='number'||typeof value==='boolean')return value;
+  if(typeof value==='string')return value.slice(0,180).replace(/(?:hf_|rp_)[a-zA-Z0-9_-]{10,}/g,'[redacted]');
+  if(Array.isArray(value))return value.slice(0,10).map(v=>aiSafeSummary(v,depth+1));
+  const allowed=new Set(['id','name','status','state','phase','createdAt','updatedAt','startedAt','finishedAt','completedAt','buildStatus','deploymentStatus','workers','min','max','idleTimeout','gpu','pools','count','gpuCount','gpuIds','gpuTypeId','gpuTypeIds','workersMin','workersMax','items','data','results','releases','builds','rollout','active','ready','initializing','failed','total','isStale','commitSha','commitHash','branch','version','releaseId','buildId','endpoint','scalerType','scalerValue','executionTimeout','containerDiskInGb','type']);
+  return Object.fromEntries(Object.entries(value).filter(([k])=>allowed.has(k)).map(([k,v])=>[k,aiSafeSummary(v,depth+1)]));
+}
+app.post('/api/mapper/ai-diagnostics',enhancedAdminAuth,async(req,res)=>{
+  const calls=[['health',()=>aiRunpodRequest('health')],['endpoint',()=>aiManagementGet('')],['releases',()=>aiManagementGet('/releases')],['builds',()=>aiManagementGet('/builds')],['workers',()=>aiManagementGet('/workers')]];
+  const results=await Promise.all(calls.map(async([name,fn])=>{
+    try{const d=await fn();return [name,{ok:true,data:name==='health'?{jobs:d.jobs,workers:d.workers}:aiSafeSummary(d)}];}
+    catch(e){return [name,{ok:false,error:String(e.message).slice(0,200)}];}
+  }));
+  res.json({ok:true,diagnostics:Object.fromEntries(results),knownTestJob:aiSmokeJob});
+});
+app.post('/api/mapper/ai-cancel-test',enhancedAdminAuth,async(req,res)=>{
+  try{
+    const id=String(req.body?.id||aiSmokeJob||'');
+    if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id))return res.status(400).json({ok:false,error:'Valid existing job ID required.'});
+    const result=await aiRunpodRequest('cancel/'+id,{});
+    if(aiSmokeJob===id)aiSmokeJob=null;
+    res.json({ok:true,id,status:result.status||'Cancellation requested'});
+  }catch(e){res.status(502).json({ok:false,error:e.message});}
+});
 app.post('/api/mapper/ai-health',enhancedAdminAuth,async(req,res)=>{
   try{
     const data=await aiRunpodRequest('health');
