@@ -1,0 +1,6 @@
+runpod>=1.7,<2
+transformers==5.14.0
+huggingface-hub>=1,<2
+pillow>=10,<13
+numpy>=1.26,<2.5
+rasterio>=1.4,<2
