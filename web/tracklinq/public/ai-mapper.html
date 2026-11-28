@@ -129,7 +129,7 @@
       <div class="saveRow"><button id="aiExportContext" type="button">Export AI Course Context</button><button id="aiChooseGeoJSON" type="button">Import AI GeoJSON</button></div>
       <input type="file" id="aiGeoJSONFile" accept=".geojson,.json,application/json" hidden>
       <div class="saveRow"><button id="aiConnectionTest" type="button">Check GPU Connection</button><button id="aiSmokeTest" type="button">Test SAM 3 (GPU)</button><button id="aiSmokeStatus" type="button">Refresh Test Status</button></div>
-      <div class="saveRow"><button id="aiDiagnostics" type="button">GPU Diagnostics</button><button id="aiCancelTest" type="button">Cancel Existing Test</button></div>
+      <div class="saveRow"><button id="aiDiagnostics" type="button">GPU Diagnostics</button><button id="aiExpandPool" type="button">Expand GPU Pool</button><button id="aiCancelTest" type="button">Cancel Existing Test</button></div>
       <pre id="aiDiagnosticOutput" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto"></pre>
       <div id="aiConnectionStatus" class="status" role="status">GPU connection not checked. SAM 3 test uses paid GPU time.</div>
       <div id="aiCandidateStatus" class="status" role="status">No AI candidates loaded.</div>
@@ -1802,6 +1802,11 @@
         status.textContent='GPU test submitted: '+data.id+'. Click Refresh Test Status to check progress.';
       });
     };
+    $('#aiExpandPool').onclick=function(){aiConnectionAction(this,async status=>{
+      if(!confirm('Enable Ampere and Ada 24 GB GPU pools? Rates may differ. Existing queued work may start and incur GPU charges. Worker limits stay at 0–1.'))return;
+      const d=await aiConnectionRequest('ai-expand-pool',{confirm:true});
+      status.textContent='GPU pools: '+JSON.stringify(d.pools)+(d.unchanged?' (already configured)':' (configuration updated).')+' Check GPU Diagnostics next.';
+    });};
     $('#aiDiagnostics').onclick=function(){aiConnectionAction(this,async status=>{
       status.textContent='Retrieving endpoint diagnostics…';
       const d=await aiConnectionRequest('ai-diagnostics');
