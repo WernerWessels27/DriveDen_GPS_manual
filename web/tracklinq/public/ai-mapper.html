@@ -128,7 +128,11 @@
       <div class="muted">Use Auto Map Course first. Submit licensed georeferenced aerial imagery to the connected GPU engine, then review candidates before accepting. Existing geometry is preserved. Automatic imagery acquisition and automatic whole-course hole matching are not yet enabled.</div>
       <div class="saveRow"><button id="aiExportContext" type="button">Export AI Course Context</button><button id="aiChooseGeoJSON" type="button">Import AI GeoJSON</button></div>
       <div style="margin-top:10px">
-        <strong>Auto Map with AI — imagery upload</strong>
+        <strong>Auto Map with AI — from Golf API coordinates</strong>
+        <div class="muted">Select a hole. Uses its existing MID, scorecard length and any mapped TEE to request imagery from the configured licensed provider. One hole per job initially; review results before accepting.</div>
+        <div class="saveRow"><button id="aiProviderCheck" type="button">Check Imagery Provider</button><button id="aiMapFromCoords" type="button" style="background:#38b6ff;color:#03131f">AI Map Selected Hole</button></div>
+        <div id="aiProviderStatus" class="status">Imagery provider not checked.</div>
+        <strong>Alternative: imagery upload</strong>
         <div class="muted">RGB 8-bit georeferenced GeoTIFF, up to 2048 × 2048 pixels and 5 MB per job. Use imagery you have permission to analyse commercially. One tile at a time; review all results. Ordinary screenshots do not contain GPS coordinates.</div>
         <label>Imagery source and licence<input id="aiImagerySource" maxlength="500" placeholder="Provider, licence or permission reference"></label>
         <label style="display:flex;align-items:center;gap:6px"><input id="aiImageryRights" type="checkbox" style="width:auto"> I have permission to process this imagery and use the derived geometry.</label>
@@ -1831,6 +1835,25 @@
       Promise.resolve().then(()=>action(status)).catch(e=>{status.textContent=e.message;}).finally(()=>{button.disabled=false;});
     }
     if(aiMapJob)$('#aiMapJobStatus').textContent='Saved mapping job '+aiMapJob.id+'. Reload its original course and click Refresh Mapping Status.';
+    $('#aiProviderCheck').onclick=function(){
+      aiMapAction(this,async status=>{
+        const d=await aiConnectionRequest('ai-imagery-config');
+        $('#aiProviderStatus').textContent=d.configured?'Licensed provider configured: '+d.source:'No licensed WMS provider configured. Contact the imagery provider before enabling automatic acquisition.';
+        status.textContent=d.configured?'Provider configuration present; coverage not yet verified.':'Automatic imagery acquisition not enabled.';
+      });
+    };
+    $('#aiMapFromCoords').onclick=function(){aiMapAction(this,async status=>{
+      saveHoleToState();
+      if(aiMapJob)throw Error('Retrieve or cancel the existing mapping job first.');
+      const h=aiContextHoles().find(h=>h.hole===Number(state.hole));
+      if(!h?.mid||!Number.isFinite(h.lengthM)||h.lengthM<50)throw Error('This hole requires a MID and scorecard length from the Golf API.');
+      if(!confirm('Analyse Hole '+h.hole+' using its Golf API coordinates? This uses paid GPU time.'))return;
+      const fingerprint=aiMapFingerprint();
+      status.textContent='Retrieving licensed imagery and submitting GPU job…';
+      const d=await aiConnectionRequest('ai-map-hole',{mid:h.mid,tee:h.tee,lengthM:h.lengthM,hole:h.hole,confirm:true});
+      aiMapRemember({id:d.id,fingerprint});
+      status.textContent='Hole '+h.hole+' — '+d.status+'. Click Refresh Mapping Status.';
+    });};
     $('#aiMapSubmit').onclick=function(){aiMapAction(this,async status=>{
       saveHoleToState();
       if(!aiContextHoles().some(h=>h.mid))throw Error('Import the course and its MID coordinates first.');
