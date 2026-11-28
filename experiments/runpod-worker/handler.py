@@ -58,10 +58,29 @@ def handler(job):
         return {"error":"Unknown action"}
     if data.get("rights_confirmed") is not True or not str(data.get("source","")).strip():
         return {"error":"Imagery analysis rights and source required"}
-    encoded = data.get("geotiff_base64")
+    encoded = data.get("geotiff_base64") or data.get("image_base64")
     if not isinstance(encoded,str) or len(encoded)>7_000_000:
-        return {"error":"Provide a base64 GeoTIFF under approximately 5 MB per request"}
+        return {"error":"Provide a supported imagery payload under approximately 5 MB per request"}
     raw = base64.b64decode(encoded, validate=True)
+    if not data.get("geotiff_base64"):
+        from rasterio.transform import from_bounds
+        bounds = data.get("bbox")
+        width, height = data.get("width"), data.get("height")
+        if not isinstance(bounds,list) or len(bounds)!=4 or not all(isinstance(v,(float,int)) and math.isfinite(v) for v in bounds):
+            return {"error":"Invalid WGS84 imagery bounds"}
+        west,south,east,north = bounds
+        if not (-180<=west<east<=180 and -90<=south<north<=90 and east-west<=0.1 and north-south<=0.1):
+            return {"error":"Invalid or oversized imagery bounds"}
+        if not isinstance(width,int) or not isinstance(height,int) or not (1<=width<=2048 and 1<=height<=2048):
+            return {"error":"Invalid imagery dimensions"}
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format not in ("PNG","JPEG") or im.size!=(width,height):
+                return {"error":"Imagery provider dimensions or format mismatch"}
+            pixels=np.asarray(im.convert("RGB"))
+        with MemoryFile() as temp:
+            with temp.open(driver="GTiff",width=width,height=height,count=3,dtype="uint8",crs="EPSG:4326",transform=from_bounds(*bounds,width,height)) as out:
+                out.write(np.moveaxis(pixels,-1,0))
+            raw=temp.read()
     features = []
     with MemoryFile(raw) as mem, mem.open() as ds:
         if ds.driver != "GTiff" or not ds.crs or ds.count<3 or ds.width>2048 or ds.height>2048 or ds.dtypes[:3] != ("uint8",)*3:
