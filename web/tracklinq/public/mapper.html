@@ -1246,7 +1246,7 @@
       // Recreate saved hole outline
       drawSavedOutline(h?.outline);
       showMappedHazards();
-      aiRenderCandidates();
+      if(typeof window.ddAiRefresh==='function')window.ddAiRefresh();
       renderWholeCourseOverview();
       updateMappingCompleteness();
     }
@@ -1771,6 +1771,7 @@
       }catch(err){aiStatus.textContent='AI import failed: '+err.message;}
     };
     $('#aiClearPreview').onclick=aiClearPreview;
+    window.ddAiRefresh=aiRenderCandidates;
 
 
     function outlineFromTeeToBack(tee,back,widthM){
