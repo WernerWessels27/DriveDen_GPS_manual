@@ -398,6 +398,52 @@ app.post('/api/mapper/ai-segment',enhancedAdminAuth,express.json({limit:'7.5mb'}
   }catch(e){res.status(502).json({ok:false,error:String(e.message).slice(0,200)});}
   finally{aiSegmentBusy=false;}
 });
+// Configured licensed WMS only. Never accept imagery URLs or layer names from clients.
+app.post('/api/mapper/ai-imagery-config',enhancedAdminAuth,(req,res)=>{
+  res.json({ok:true,configured:!!(process.env.AI_WMS_URL&&process.env.AI_WMS_LAYER&&process.env.AI_WMS_RIGHTS_REFERENCE),source:process.env.AI_WMS_RIGHTS_REFERENCE||null});
+});
+app.post('/api/mapper/ai-map-hole',enhancedAdminAuth,async(req,res)=>{
+  if(aiSegmentBusy)return res.status(409).json({ok:false,error:'A mapping submission is already running.'});
+  const {mid,tee,lengthM,hole,confirm}=req.body||{};
+  if(confirm!==true||!validPoint(mid)||!Number.isInteger(hole)||hole<1||hole>36||!Number.isFinite(lengthM)||lengthM<50||lengthM>900||Math.abs(mid.lat)>75)return res.status(400).json({ok:false,error:'Valid hole MID and scorecard length required.'});
+  const base=process.env.AI_WMS_URL,layer=process.env.AI_WMS_LAYER,source=process.env.AI_WMS_RIGHTS_REFERENCE;
+  if(!base||!layer||!source)return res.status(503).json({ok:false,error:'No licensed automated imagery provider configured. GeoTIFF upload remains available.'});
+  aiSegmentBusy=true;
+  try{
+    if(aiSegmentJob){
+      const prev=await aiRunpodRequest('status/'+aiSegmentJob);
+      if(['IN_QUEUE','IN_PROGRESS'].includes(prev.status))return res.status(409).json({ok:false,error:'Existing mapping job is still pending.'});
+      aiSegmentJob=null;
+    }
+    if(Date.now()-aiSegmentLast<60000)return res.status(429).json({ok:false,error:'Wait 60 seconds between mapping jobs.'});
+    const health=await aiRunpodRequest('health');
+    if((Number(health.jobs?.inQueue)||0)+(Number(health.jobs?.inProgress)||0)>0)return res.status(409).json({ok:false,error:'GPU already has pending work.'});
+    const mx=111320*Math.cos(mid.lat*Math.PI/180),my=111132;
+    const radius=Math.min(1050,lengthM*1.15+90);
+    let west=mid.lng-radius/mx,east=mid.lng+radius/mx,south=mid.lat-radius/my,north=mid.lat+radius/my;
+    if(validPoint(tee)&&Math.hypot((tee.lng-mid.lng)*mx,(tee.lat-mid.lat)*my)<radius){
+      west=Math.min(tee.lng,mid.lng)-100/mx;east=Math.max(tee.lng,mid.lng)+100/mx;
+      south=Math.min(tee.lat,mid.lat)-100/my;north=Math.max(tee.lat,mid.lat)+100/my;
+    }
+    if(west< -180||east>180)throw Error('Imagery area crosses the dateline.');
+    const url=new URL(base);
+    if(url.protocol!=='https:'||url.username||url.password)throw Error('Imagery service must be an approved HTTPS WMS.');
+    // WMS 1.1.1 uses longitude/latitude ordering for EPSG:4326.
+    const width=Math.min(2048,Math.max(256,Math.ceil((east-west)*mx/.7))),height=Math.min(2048,Math.max(256,Math.ceil((north-south)*my/.7)));
+    for(const [k,v] of Object.entries({SERVICE:'WMS',VERSION:'1.1.1',REQUEST:'GetMap',LAYERS:layer,STYLES:'',SRS:'EPSG:4326',BBOX:[west,south,east,north].join(','),WIDTH:width,HEIGHT:height,FORMAT:'image/png',TRANSPARENT:'FALSE'}))url.searchParams.set(k,String(v));
+    const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(30000)});
+    if(!response.ok||!/^image\/(png|jpeg)/i.test(response.headers.get('content-type')||''))throw Error('Imagery provider did not return a supported map image.');
+    const limit=5000000;let size=0;const chunks=[];
+    if(!response.body)throw Error('Imagery response is empty.');
+    for await(const chunk of response.body){size+=chunk.length;if(size>limit)throw Error('Imagery response exceeds 5 MB; use smaller areas.');chunks.push(Buffer.from(chunk));}
+    aiSegmentLast=Date.now();
+    const data=await aiRunpodRequest('run',{input:{action:'segment',image_base64:Buffer.concat(chunks).toString('base64'),bbox:[west,south,east,north],width,height,source,rights_confirmed:true}});
+    if(!data.id||! /^[a-zA-Z0-9_-]{1,160}$/.test(data.id))throw Error('Invalid GPU job ID.');
+    aiSegmentJob=data.id;
+    res.json({ok:true,id:data.id,status:data.status,bbox:[west,south,east,north],hole});
+  }catch(e){res.status(502).json({ok:false,error:String(e.message).slice(0,200)});}
+  finally{aiSegmentBusy=false;}
+});
 app.post('/api/mapper/ai-segment-status',enhancedAdminAuth,async(req,res)=>{
   try{
     const id=String(req.body?.id||'');
