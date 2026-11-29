@@ -1624,7 +1624,9 @@ body[data-large-text="on"] .noGoWarningBtn { font-size: 24px; padding: 16px 28px
           const closed=hz.kind!=='water_line';
           if(points.length<(closed?3:2))return null;
           return {hz,points,closed,...hazardDistances(origin,points,closed)};
-        }).filter(Boolean).sort((a,b)=>a.near-b.near).slice(0,6);
+        }).filter(Boolean).sort((a,b)=>a.near-b.near);
+        // Draw every mapped hazard; only distance chips are limited for readability.
+        const visibleLabels=[];
         for(const a of candidates){
           const bunker=a.hz.kind==='bunker',color=bunker?'#e8cb94':'#61cbff',bg=bunker?'#433b2c':'#132e42';
           const pts=a.points.map(project);if(!pts.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)))continue;
@@ -1633,8 +1635,12 @@ body[data-large-text="on"] .noGoWarningBtn { font-size: 24px; padding: 16px 28px
           ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.stroke();
           const suffix=state.unit==='yd'?' yd':' m';
           const distance=m=>Math.round(state.unit==='yd'?m*1.0936133:m)+suffix;
-          label(a.nearPoint,(bunker?'Bunker ':a.closed?'Water ':'Waterway ')+distance(a.near),color,bg);
+          const pos=a.nearPoint?project(a.nearPoint):null;
+          if(pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)&&pos.x>=0&&pos.x<=size.x&&pos.y>=0&&pos.y<=size.y){
+            visibleLabels.push({point:a.nearPoint,text:(bunker?'Bunker ':a.closed?'Water ':'Waterway ')+distance(a.near),color,bg});
+          }
         }
+        for(const item of visibleLabels.slice(0,6))label(item.point,item.text,item.color,item.bg);
         hazardCanvas.style.display='block';
       }catch(_){hazardCanvas.style.display='none';}
     }
