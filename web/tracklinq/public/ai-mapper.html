@@ -1762,6 +1762,101 @@
       const hazardN=assignMappedHazards(features,true);
       return {matched,teeN,edgesN,outlineN,hazardN,notes,counts:{routes:(features||[]).filter(f=>f.tags?.golf==='hole').length,greens:greens.length,tees:tees.length,fairways:fairways.length,bunkers:items('bunker').length,water:items('water').length}};
     }
+    // Recovery pass: only incomplete holes, with course-wide reservations.
+    function osmRecoverIncomplete(features){
+      const holes=state.course.holes||{},entries=Object.entries(holes),notes=[];
+      const complete=h=>['TEE','FRONT','MID','BACK'].every(k=>mapPointOK(h.pins?.[k]))&&h.outline?.length>=6;
+      const items=kind=>features.filter(f=>f.tags?.golf===kind).map(f=>{const p=osmGeoPoints(f).filter(mapPointOK);return {f,p,c:osmAreaCentre(p)};}).filter(x=>mapPointOK(x.c));
+      const closed=x=>x.p.length>=4&&gpsMeters(x.p[0],x.p.at(-1))<2;
+      const greens=items('green').filter(closed),tees=items('tee'),fairways=items('fairway').filter(closed);
+      const seg=(p,a,b)=>{const mx=111320*Math.cos(p.lat*Math.PI/180),my=111132,x=(a.lng-p.lng)*mx,y=(a.lat-p.lat)*my,dx=(b.lng-a.lng)*mx,dy=(b.lat-a.lat)*my,t=Math.max(0,Math.min(1,-(x*dx+y*dy)/(dx*dx+dy*dy||1)));return Math.hypot(x+t*dx,y+t*dy);};
+      const boundary=(p,g)=>aiContains(p,g.p)?0:Math.min(...g.p.slice(1).map((v,i)=>seg(p,g.p[i],v)));
+      const key=f=>osmHazardKey(f.id);
+      const reserved=new Set();
+      // Identify polygons used by completed holes, even when an earlier pass did
+      // not store the polygon ID. Do not reserve based on proximity alone.
+      for(const [,h] of entries.filter(([,h])=>complete(h))){
+        if(h.osmFairwaySuggestion?.id)reserved.add(osmHazardKey(h.osmFairwaySuggestion.id));
+        const path=(h.outlineControlPoints||[]).filter(mapPointOK);
+        if(path.length<2)continue;
+        for(const f of fairways){
+          let inside=0,total=0;
+          for(let j=1;j<path.length;j++)for(let k=1;k<=5;k++){
+            const a=path[j-1],b=path[j],t=k/6,p={lat:a.lat+(b.lat-a.lat)*t,lng:a.lng+(b.lng-a.lng)*t};
+            total++;if(aiContains(p,f.p))inside++;
+          }
+          if(total&&inside/total>=.45)reserved.add(key(f.f));
+        }
+      }
+      let matched=0,teeN=0,edgesN=0,outlineN=0,hazardN=0;
+      for(const [n,h] of entries){
+        if(complete(h)||!mapPointOK(h.pins?.MID))continue;
+        const mid=h.pins.MID,L=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
+        if(!Number.isFinite(L)||L<60||L>850){notes.push('H'+n+': recovery needs scorecard length');continue;}
+        const prev=holes[String(Number(n)-1)]?.pins?.MID;
+        const next=holes[String(Number(n)+1)]?.pins?.TEE;
+        // Hole 1 has no previous-hole anchor; avoid assuming 18 finishes nearby.
+        const gs=greens.map(g=>({g,d:boundary(mid,g),centre:gpsMeters(mid,g.c)}))
+          .filter(x=>x.d<=22&&x.centre<=55&&!entries.some(([k,v])=>k!==n&&mapPointOK(v.pins?.MID)&&boundary(v.pins.MID,x.g)+8<x.d))
+          .sort((a,b)=>a.d-b.d||a.centre-b.centre);
+        const green=gs[0]&&(!gs[1]||gs[1].d-gs[0].d>=8||gs[1].centre-gs[0].centre>=15)?gs[0].g:null;
+        const available=fairways.filter(f=>!reserved.has(key(f.f))&&(osmHoleNumber(f.f.tags?.ref)===null||osmHoleNumber(f.f.tags?.ref)===Number(n)));
+        const fixed=mapPointOK(h.pins.TEE);
+        const ts=fixed?[{c:h.pins.TEE,f:{id:'fixed',tags:{}}}]:tees.filter(t=>{
+          const ref=osmHoleNumber(t.f.tags?.ref);
+          if(ref!==null&&ref!==Number(n))return false;
+          if(entries.some(([k,v])=>k!==n&&mapPointOK(v.pins?.TEE)&&gpsMeters(t.c,v.pins.TEE)<30))return false;
+          const d=gpsMeters(t.c,mid);
+          return d>=L*.55&&d<=L*1.18&&(!mapPointOK(prev)||gpsMeters(prev,t.c)<=200);
+        });
+        const ranked=[];
+        for(const t of ts){
+          const d=gpsMeters(t.c,mid),walk=mapPointOK(prev)?gpsMeters(prev,t.c):0;
+          const ref=osmHoleNumber(t.f.tags?.ref);
+          for(const f of available){
+            // A credible fairway must approach this green rather than a neighbouring green.
+            const end=boundary(mid,f);
+            if(end>105||boundary(t.c,f)>145)continue;
+            if(entries.some(([k,v])=>k!==n&&complete(v)&&mapPointOK(v.pins?.MID)&&boundary(v.pins.MID,f)+30<end))continue;
+            const guide=osmFairwayGuide([f.f],t.c,mid,n,L);
+            if(!guide)continue;
+            const path=guide.path,dist=path.slice(1).reduce((sum,p,i)=>sum+gpsMeters(p,path[i]),0);
+            if(Math.abs(dist-L)>Math.max(45,L*.23))continue;
+            const score=Math.abs(dist-L)*.9+walk*.42+end*.45+boundary(t.c,f)*.25-guide.samples*3-(ref===Number(n)?55:0);
+            ranked.push({t,f,path,score});
+          }
+          // Short par 3 holes often have no mapped fairway at all.
+          if(Number(h.par)===3&&Math.abs(d-L)<=Math.max(22,L*.15)&&(fixed||ref===Number(n)||(mapPointOK(prev)&&walk<95))){
+            ranked.push({t,f:null,path:[t.c,mid],score:Math.abs(d-L)+walk*.45+15-(ref===Number(n)?55:0)});
+          }
+        }
+        ranked.sort((a,b)=>a.score-b.score);
+        const best=ranked[0],alternative=best&&ranked.find(x=>gpsMeters(x.t.c,best.t.c)>30||key(x.f?.f||{})!==key(best.f?.f||{}));
+        if(!best||(alternative&&alternative.score-best.score<15)){notes.push('H'+n+': recovery still ambiguous; guide manually');continue;}
+        const route=simplifyRoute(best.path,6)||best.path;
+        const width=Number(h.outlineWidthM)||currentOutlineWidth(),outline=smoothCorridor(route,width);
+        if(!outline||outline.length<6){notes.push('H'+n+': recovery outline failed');continue;}
+        const edges=green?osmGreenEdges(green.p,route):null;
+        // Do not invent a green polygon. Partial recovery is allowed and flagged.
+        const copy=JSON.parse(JSON.stringify(h));
+        if(!fixed){copy.pins.TEE={...best.t.c};copy.osmTeeSuggestion={source:'OSM course sequence recovery',reviewed:false,teeId:best.t.f.id};}
+        let addedEdges=0;
+        if(edges)for(const [k,p] of [['FRONT',edges.front],['BACK',edges.back]])if(!mapPointOK(copy.pins[k])){copy.pins[k]={...p};copy.greenEdgesEstimated=true;addedEdges++;}
+        const addOutline=!(copy.outline?.length>=6);
+        if(addOutline){copy.outlineControlPoints=route;copy.outlineWidthM=width;copy.outline=outline;copy.outlineEstimated=true;copy.outlineReviewed=false;}
+        if(best.f&&addOutline){copy.osmFairwaySuggestion={id:best.f.f.id,reviewed:false};reserved.add(key(best.f.f));}
+        if(!fixed||addedEdges||addOutline){
+          hazardN+=assignMappedHazards(features,true,copy);
+          holes[n]=copy;teeN+=Number(!fixed);edgesN+=addedEdges;outlineN+=Number(addOutline);matched++;
+          notes.push('H'+n+': sequence recovery '+(complete(copy)?'complete':'partial; green edges need review'));
+        }
+      }
+      if(matched){
+        state.course.mappingSources={...(state.course.mappingSources||{}),osm:{attribution:'© OpenStreetMap contributors',licence:'ODbL',reviewRequired:true}};
+        if(!state.course.verification)state.course.verification={};state.course.verification.coordinatesChecked=false;$('#verifyCoordinates').checked=false;
+      }
+      return {matched,teeN,edgesN,outlineN,hazardN,notes};
+    }
     // Selected-hole guidance is ephemeral and scoped to the current course.
     let osmGuidedCache=null,osmGuideCourse=null,osmGuidePoints=new Map(),osmGuideCapture=null,osmGuideMarker=null,osmGuidedBusy=false;
     function refreshFairwayGuide(){
@@ -1991,6 +2086,7 @@
         osmGuidedCache={course:courseAtStart,features:data.features,at:Date.now()};
         const outcome=suggestOSMGeometry(data.features,!!$('#osmOnlyMissing').checked);
         const fallback=osmFeatureFallback(data.features);
+        const recovery=osmRecoverIncomplete(data.features);
         let restored=0;
         for(const [n,mid] of originalMids){
           const h=state.course.holes[n];if(!h)continue;
@@ -2003,8 +2099,8 @@
         const allHoles=Object.entries(state.course.holes||{});
         const complete=allHoles.filter(([,h])=>['TEE','FRONT','MID','BACK'].every(k=>mapPointOK(h.pins?.[k]))&&h.outline?.length>=6);
         const incomplete=allHoles.filter(([n])=>!complete.some(([k])=>k===n)).map(([n])=>'H'+n);
-        msg.textContent='Auto Map: '+complete.length+'/'+state.holeCount+' holes with complete geometry (review required). Added '+(outcome.teeN+fallback.teeN)+' tees, '+(outcome.edgesN+fallback.edgesN)+' FRONT/BACK points, '+(outcome.outlineN+fallback.outlineN)+' outlines and '+(outcome.hazardN+fallback.hazardN)+' hazard assignments. MID audit: '+originalMids.size+' before / '+midCount+' after; '+restored+' restored. Methods: '+outcome.matched+' numbered routes, '+fallback.matched+' feature matches. Incomplete: '+(incomplete.join(', ')||'none')+'. Retrieved features: '+JSON.stringify(fallback.counts)+'. '+fallback.notes.join(' • ')+' © OpenStreetMap contributors (ODbL).';
-        if(!outcome.matched&&!fallback.matched){
+        msg.textContent='Auto Map: '+complete.length+'/'+state.holeCount+' holes with complete geometry (review required). Added '+(outcome.teeN+fallback.teeN+recovery.teeN)+' tees, '+(outcome.edgesN+fallback.edgesN+recovery.edgesN)+' FRONT/BACK points, '+(outcome.outlineN+fallback.outlineN+recovery.outlineN)+' outlines and '+(outcome.hazardN+fallback.hazardN+recovery.hazardN)+' hazard assignments. MID audit: '+originalMids.size+' before / '+midCount+' after; '+restored+' restored. Methods: '+outcome.matched+' numbered routes, '+fallback.matched+' feature matches, '+recovery.matched+' sequence recoveries. Incomplete: '+(incomplete.join(', ')||'none')+'. Retrieved features: '+JSON.stringify(fallback.counts)+'. '+[...fallback.notes,...recovery.notes].join(' • ')+' © OpenStreetMap contributors (ODbL).';
+        if(!outcome.matched&&!fallback.matched&&!recovery.matched){
           const routes=(data.features||[]).filter(f=>f.tags?.golf==='hole').length;
           msg.textContent+=routes
             ? ' '+routes+' nearby OSM routes found, but none matched the imported hole numbers and green coordinates. Check the selected course layout.'
