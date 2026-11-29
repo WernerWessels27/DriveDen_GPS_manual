@@ -282,15 +282,17 @@ async function ensureOSMCacheTable() {
 // Area-specific, indexed bbox queries are generally cheaper than combining
 // node/way/relation around-radius searches. A golf=hole way has the tee-to-green
 // route we need; tee/green geometries are usually ways as well.
-function osmGolfBBoxQuery(lat, lng, radiusM) {
+function osmGolfBBoxQuery(lat, lng, radiusM, detailed=false) {
   const latDelta = radiusM / 111132;
   const lngDelta = radiusM / (111320 * Math.max(.2, Math.cos(lat*Math.PI/180)));
   const bbox = [lat-latDelta,lng-lngDelta,lat+latDelta,lng+lngDelta]
     .map(v=>v.toFixed(6)).join(',');
+  if(detailed)return `[out:json][timeout:17];(way["golf"~"^(hole|green|tee|fairway|bunker|water_hazard|lateral_water_hazard)$"](${bbox});node["golf"="tee"](${bbox});way["natural"="water"](${bbox});way["waterway"="riverbank"](${bbox}););out geom;`;
   return `[out:json][timeout:17];(way["golf"="hole"](${bbox});way["golf"="green"](${bbox});way["golf"="tee"](${bbox});node["golf"="tee"](${bbox}););out geom;`;
 }
 
-function trimOSMGolfElements(elements) {
+function trimOSMGolfElements(elements, detailed=false) {
+  if(detailed)return elements.filter(el=>el.type==='node'||(Array.isArray(el.geometry)&&el.geometry.length<2000)).map(el=>{const t=el.tags||{};const golf=t.natural==='water'||t.waterway==='riverbank'||['water_hazard','lateral_water_hazard'].includes(t.golf)?'water':t.golf;return {type:el.type,id:el.id,tags:{golf,ref:t.ref||'',name:t.name||''},geometry:el.type==='node'?[{lat:el.lat,lon:el.lon}]:(el.geometry||[]).map(v=>({lat:v.lat,lon:v.lon}))};}).filter(el=>['hole','tee','green','fairway','bunker','water'].includes(el.tags.golf)).sort((a,b)=>Number(['water','bunker'].includes(a.tags.golf))-Number(['water','bunker'].includes(b.tags.golf))).slice(0,3000);
   return elements
     .filter(el=>['hole','tee','green'].includes(el?.tags?.golf)
       && (el.type==='node' || (Array.isArray(el.geometry) && el.geometry.length<2000)))
@@ -502,10 +504,11 @@ app.post('/api/mapper/osm-features', enhancedAdminAuth, async (req,res)=>{
     return res.status(429).json({ok:false,error:'Please wait a minute before requesting more OSM maps.'});
   osmMapRate.set(client, usage && now-usage.start<60_000 ? {start:usage.start,count:usage.count+1} : {start:now,count:1});
 
-  const key = `${lat.toFixed(3)}:${lng.toFixed(3)}:${Math.round(radius/100)}`;
+  const detailed=req.body?.detailed===true;
+  const key = `${lat.toFixed(3)}:${lng.toFixed(3)}:${Math.round(radius/100)}`+(detailed?':features-v2':'');
   // Prefer the indexed geometry, but an empty route result must not suppress fallback.
   const indexedFeatures=readIndexedOSMGolfFeatures(lat,lng,radius);
-  const hasRoutes=features=>Array.isArray(features)&&features.some(f=>f.tags?.golf==='hole');
+  const hasRoutes=features=>Array.isArray(features)&&features.some(f=>f.tags?.golf==='hole'||(detailed&&['green','tee','fairway'].includes(f.tags?.golf)));
   const mergeFeatures=features=>{
     const merged=new Map();
     for(const f of [...(indexedFeatures||[]),...(features||[])]){
@@ -517,7 +520,7 @@ app.post('/api/mapper/osm-features', enhancedAdminAuth, async (req,res)=>{
     }
     return [...merged.values()].sort((a,b)=>Number(!['hole','tee','green'].includes(a.tags?.golf))-Number(!['hole','tee','green'].includes(b.tags?.golf)));
   };
-  if(hasRoutes(indexedFeatures)) {
+  if(hasRoutes(indexedFeatures)&&!detailed) {
     res.setHeader('Cache-Control','no-store');
     return res.json({ok:true,features:indexedFeatures,source:'Geofabrik OSM country extract',
       cached:true,indexed:true,attribution:'© OpenStreetMap contributors (ODbL)'});
@@ -549,7 +552,7 @@ app.post('/api/mapper/osm-features', enhancedAdminAuth, async (req,res)=>{
     return res.status(503).json({ok:false,error:'Another map lookup is running. Please retry shortly.'});
   }
 
-  const queryText = osmGolfBBoxQuery(lat,lng,Math.round(radius));
+  const queryText = osmGolfBBoxQuery(lat,lng,Math.round(radius),detailed);
   osmPendingRequests++;
   try {
     let lastFailure='Public map servers are currently busy.';
@@ -577,7 +580,7 @@ app.post('/api/mapper/osm-features', enhancedAdminAuth, async (req,res)=>{
           lastFailure='The map provider returned an incomplete response.';
           continue;
         }
-        const features=trimOSMGolfElements(j.elements);
+        const features=trimOSMGolfElements(j.elements,detailed);
         console.info(`OSM lookup ${provider.label} succeeded: ${features.length} golf features in ${Date.now()-start}ms`);
         if(osmMapCache.size>60)osmMapCache.clear();
         const fetchedAt=Date.now();
