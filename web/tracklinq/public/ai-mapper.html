@@ -160,7 +160,7 @@
         <button id="autoOutlineCurrent" type="button">Outline Current Hole</button>
       </div>
       <div class="saveRow"><button id="autoOutlineAll" type="button">Outline All Holes with TEE + GREEN</button><button id="suggestGreenEdges" type="button">Suggest FRONT/BACK from TEE + MID</button></div>
-      <div style="margin-top:9px"><strong>Mapped hazards — selected hole</strong><div id="mappedHazardList" class="muted">Auto Map Course to find hazards.</div><div class="saveRow"><button id="drawWaterHazard" type="button">Draw Water Hazard</button><button id="drawBunkerHazard" type="button">Draw Bunker</button></div><div id="hazardDrawControls" class="saveRow" style="display:none"><button id="finishHazard" type="button">Finish Hazard</button><button id="undoHazard" type="button">Undo Point</button><button id="cancelHazard" type="button">Cancel</button></div><div class="muted">Click around the hazard boundary, then Finish Hazard.</div><div class="saveRow"><button id="clearMappedHazards" type="button">Remove All Hazards for This Hole</button></div></div>
+      <div style="margin-top:9px"><strong>Mapped hazards — selected hole</strong><div class="saveRow"><button id="smartHazardAdd" type="button" style="background:#38b6ff;color:#03131f">Smart Hazard Selection</button><button id="smartHazardRemove" type="button">Remove Hazard by Click</button><button id="smartHazardCancel" type="button">Cancel Selection</button></div><div id="smartHazardStatus" class="status" role="status">Select a mapped bunker or water hazard by clicking inside it.</div><div id="mappedHazardList" class="muted">Auto Map Course to find hazards.</div><div class="saveRow"><button id="drawWaterHazard" type="button">Draw Water Hazard</button><button id="drawBunkerHazard" type="button">Draw Bunker</button></div><div id="hazardDrawControls" class="saveRow" style="display:none"><button id="finishHazard" type="button">Finish Hazard</button><button id="undoHazard" type="button">Undo Point</button><button id="cancelHazard" type="button">Cancel</button></div><div class="muted">Click around the hazard boundary, then Finish Hazard.</div><div class="saveRow"><button id="clearMappedHazards" type="button">Remove All Hazards for This Hole</button></div></div>
       <div id="autoOutlineStatus" class="status">Auto outlines are approximate. Adjust 2–6 centreline handles and width, then review on the satellite image.</div>
     </section>
 
@@ -902,6 +902,7 @@
       if (state.drawingNoGo) cancelNoGo();
       if (state.drawingOutline) cancelOutline();
       if(state.hazardDraft)cancelHazardDrawing();
+      window.ddCancelSmartHazard?.();
       state.tool = tool;
       $('#nogobar').classList.remove('show');
       $('#outlinebar').classList.remove('show');
@@ -938,6 +939,7 @@
     map.on('click', async (e)=>{
       const { lat, lng } = e.latlng;
       const tool = state.tool;
+      if(window.ddCaptureSmartHazard?.({lat,lng}))return;
       if(window.ddCaptureFairwayGuide?.({lat,lng}))return;
 
       if(state.hazardDraft){
@@ -1269,6 +1271,7 @@
       // Recreate saved hole outline
       drawSavedOutline(h?.outline);
       showMappedHazards();
+      window.ddCancelSmartHazard?.();
       if(typeof window.ddRefreshFairwayGuide==="function")window.ddRefreshFairwayGuide();
       if(typeof window.ddAiRefresh==="function")window.ddAiRefresh();
       renderWholeCourseOverview();
@@ -1482,13 +1485,13 @@
         const row=document.createElement('div');row.style.cssText='display:flex;gap:6px;align-items:center;margin:4px 0';
         const label=document.createElement('span');label.textContent=(h.kind==='bunker'?'Bunker':h.kind==='water_line'?'Waterway':'Water')+' '+(i+1);label.style.flex='1';
         const locate=document.createElement('button');locate.type='button';locate.textContent='View';locate.onclick=()=>map.fitBounds(layer.getBounds(),{padding:[35,35],maxZoom:19});
-        const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.onclick=()=>{if(!h.manual){hole.excludedHazardIds=[...new Set([...(hole.excludedHazardIds||[]),h.id])];}hole.hazards.splice(i,1);$('#verifyCoordinates').checked=false;showMappedHazards();};
+        const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';remove.onclick=()=>{if(!h.manual||h.osmSelected){hole.excludedHazardIds=[...new Set([...(hole.excludedHazardIds||[]),h.id])];}hole.hazards.splice(i,1);$('#verifyCoordinates').checked=false;showMappedHazards();};
         row.append(label,locate,remove);list.append(row);
       });
     }
     $('#clearMappedHazards').addEventListener('click',()=>{
       const hole=state.course.holes[String(state.hole)];if(!hole?.hazards?.length)return;
-      if(confirm('Remove all mapped hazards for this hole?')){hole.excludedHazardIds=[...new Set([...(hole.excludedHazardIds||[]),...hole.hazards.filter(h=>!h.manual).map(h=>h.id)])];hole.hazards=[];$('#verifyCoordinates').checked=false;showMappedHazards();}
+      if(confirm('Remove all mapped hazards for this hole?')){hole.excludedHazardIds=[...new Set([...(hole.excludedHazardIds||[]),...hole.hazards.filter(h=>!h.manual||h.osmSelected).map(h=>h.id)])];hole.hazards=[];$('#verifyCoordinates').checked=false;showMappedHazards();}
     });
     function assignMappedHazards(features,onlyMissing,targetHole=null){
       const candidates=(features||[]).filter(f=>['water','bunker','water_line','water_hazard','lateral_water_hazard'].includes(f.tags?.golf)).map(f=>{
@@ -1501,6 +1504,7 @@
         const existing=Array.isArray(hole.hazards)?hole.hazards:[];
         const retained=onlyMissing?existing:existing.filter(h=>h.manual||String(h.id).startsWith('manual-'));
         const excluded=new Set([...(hole.excludedHazardIds||[]),...retained.map(h=>h.id)]);
+        const normalizedExcluded=new Set([...excluded].map(osmHazardKey));
         const route=(hole.outlineControlPoints||[]).filter(mapPointOK);
         if(route.length<2&&mapPointOK(hole.pins?.TEE)&&mapPointOK(hole.pins?.MID))route.push(hole.pins.TEE,hole.pins.MID);
         if(route.length<2)continue;
@@ -1514,7 +1518,7 @@
         const inside=(p,poly)=>{let v=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)v=!v;}return v;};
         const found=[];
         for(const h of candidates){
-          if(excluded.has(h.id))continue;
+          if(excluded.has(h.id)||normalizedExcluded.has(osmHazardKey(h.id)))continue;
           const pts=h.points.map(xy);let near=Infinity;
           if(outline.length>=4){
             if(pts.some(p=>inside(p,outline))||(h.kind!=='water_line'&&outline.some(p=>inside(p,pts))))near=0;
@@ -1803,10 +1807,109 @@
       if(!res.ok||!d.ok||!Array.isArray(d.features))throw Error(d.error||'OSM lookup failed.');
       osmGuidedCache={course,features:d.features,at:Date.now()};return d.features;
     }
+    // Smart hazard selection: use existing OSM vector geometry, never imagery extraction.
+    let smartHazardMode=null, smartHazardBusy=false, smartHazardEpoch=0;
+    const smartMsg=()=>$('#smartHazardStatus');
+    function cancelSmartHazard(){
+      smartHazardEpoch++;smartHazardMode=null;
+      $('#smartHazardAdd').setAttribute('aria-pressed','false');
+      $('#smartHazardRemove').setAttribute('aria-pressed','false');
+    }
+    window.ddCancelSmartHazard=cancelSmartHazard;
+    function smartHazardChanged(){
+      $('#verifyCoordinates').checked=false;
+      if(state.course.verification)state.course.verification.coordinatesChecked=false;
+      showMappedHazards();updateMappingCompleteness();
+    }
+    function hazardClickDistance(p,points){
+      const mx=111320*Math.cos(p.lat*Math.PI/180),my=111132;
+      let best=Infinity;
+      for(let i=1;i<points.length;i++){
+        const a=points[i-1],b=points[i],x=(a.lng-p.lng)*mx,y=(a.lat-p.lat)*my,dx=(b.lng-a.lng)*mx,dy=(b.lat-a.lat)*my;
+        const t=Math.max(0,Math.min(1,-(x*dx+y*dy)/(dx*dx+dy*dy||1)));
+        best=Math.min(best,Math.hypot(x+t*dx,y+t*dy));
+      }
+      return best;
+    }
+    function hazardHit(p,h){
+      const pts=(h.points||[]).filter(mapPointOK);
+      if(h.kind==='water_line')return hazardClickDistance(p,pts)<=8;
+      return pts.length>=3&&aiContains(p,pts);
+    }
+    function hazardArea(h){
+      const p=h.points||[];if(p.length<3)return Infinity;
+      const origin=p[0],mx=111320*Math.cos(origin.lat*Math.PI/180),my=111132;
+      let area=0;for(let i=0,j=p.length-1;i<p.length;j=i++)area+=(p[j].lng-origin.lng)*mx*(p[i].lat-origin.lat)*my-(p[i].lng-origin.lng)*mx*(p[j].lat-origin.lat)*my;
+      return Math.abs(area)/2;
+    }
+    function osmHazardKey(id){return String(id||'').replace(/^(?:way|node|relation)[\\/:]?(?:way|node|relation)?[\\/:]?/,'').replace(/^[wnr](?=\\d)/,'');}
+    function sameSmartHazard(a,b){return a.kind===b.kind&&(a.id===b.id||(!String(a.id).startsWith('manual-')&&!String(b.id).startsWith('manual-')&&osmHazardKey(a.id)===osmHazardKey(b.id)));}
+    async function beginSmartHazard(mode){
+      if(smartHazardBusy||osmGuidedBusy||$('#osmAutoMap').disabled)return;
+      const course=state.course,hole=state.hole;
+      if(!course.holes[String(hole)]){smartMsg().textContent='Select a hole first.';return;}
+      setTool('MOVE');$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
+      osmGuideCapture=null;
+      // MOVE schedules a UI refresh which cancels tools; arm after that refresh.
+      setTimeout(()=>{
+        if(state.course!==course||state.hole!==hole||state.tool!=='MOVE')return;
+        smartHazardMode={mode,course,hole,epoch:++smartHazardEpoch};
+        $('#smartHazardAdd').setAttribute('aria-pressed',String(mode==='add'));
+        $('#smartHazardRemove').setAttribute('aria-pressed',String(mode==='remove'));
+        smartMsg().textContent=mode==='add'?'Click inside the missing bunker or water hazard.':'Click inside a hazard assigned to this hole to remove it.';
+      },0);
+    }
+    $('#smartHazardAdd').onclick=()=>beginSmartHazard('add');
+    $('#smartHazardRemove').onclick=()=>beginSmartHazard('remove');
+    $('#smartHazardCancel').onclick=()=>{cancelSmartHazard();smartMsg().textContent='Hazard selection cancelled.';};
+    window.ddCaptureSmartHazard=p=>{
+      const mode=smartHazardMode;
+      if(!mode)return false;
+      if(mode.course!==state.course||mode.hole!==state.hole||state.tool!=='MOVE'){cancelSmartHazard();return false;}
+      if(smartHazardBusy)return true;
+      const hole=mode.course.holes[String(mode.hole)];
+      if(!hole||!mapPointOK(p))return true;
+      smartHazardBusy=true;
+      (async()=>{
+        try{
+          const active=()=>smartHazardMode===mode&&mode.epoch===smartHazardEpoch&&state.course===mode.course&&state.hole===mode.hole&&mode.course.holes[String(mode.hole)]===hole;
+          if(mode.mode==='remove'){
+            const hits=(hole.hazards||[]).filter(h=>hazardHit(p,h)).sort((a,b)=>hazardArea(a)-hazardArea(b));
+            if(!hits.length){smartMsg().textContent='No assigned hazard at that point. Click inside its outline.';return;}
+            const h=hits[0];
+            if(!confirm('Remove this '+h.kind.replace('_',' ')+' from Hole '+mode.hole+'?'))return;
+            if(!active())return;
+            if(!h.manual||h.osmSelected)hole.excludedHazardIds=[...new Set([...(hole.excludedHazardIds||[]),h.id])];
+            hole.hazards=hole.hazards.filter(x=>x!==h);
+            smartHazardChanged();smartMsg().textContent='Hazard removed from Hole '+mode.hole+'. Click another to remove it, or cancel.';return;
+          }
+          smartMsg().textContent='Looking for the existing OSM hazard boundary…';
+          const features=await guidedOSMFeatures(mode.course);
+          if(!active())return;
+          const hits=features.filter(f=>['bunker','water','water_line','water_hazard','lateral_water_hazard'].includes(f.tags?.golf)).map(f=>{
+            const kind=f.tags.golf==='bunker'?'bunker':f.tags.golf==='water_line'?'water_line':'water';
+            return {id:String(f.type)+':'+String(f.id),kind,points:osmGeoPoints(f).filter(mapPointOK),source:'OSM smart selection',manual:false};
+          }).filter(h=>h.kind==='water_line'?h.points.length>=2:h.points.length>=4&&gpsMeters(h.points[0],h.points.at(-1))<2).filter(h=>hazardHit(p,h)).sort((a,b)=>hazardArea(a)-hazardArea(b));
+          if(!hits.length){smartMsg().textContent='No OSM hazard boundary found at this point. Try another point or use Draw Water Hazard / Draw Bunker.';return;}
+          const h=hits[0];
+          hole.hazards=Array.isArray(hole.hazards)?hole.hazards:[];
+          if(hole.hazards.some(x=>sameSmartHazard(x,h))){smartMsg().textContent='This hazard is already assigned to the selected hole.';return;}
+          // An explicit user-selected OSM hazard survives guided remapping, while
+          // still retaining its OSM source and allowing click removal.
+          h.manual=true;h.osmSelected=true;
+          hole.excludedHazardIds=(hole.excludedHazardIds||[]).filter(id=>osmHazardKey(id)!==osmHazardKey(h.id));
+          hole.hazards.push(h);
+          mode.course.mappingSources={...(mode.course.mappingSources||{}),osm:{attribution:'© OpenStreetMap contributors',licence:'ODbL',reviewRequired:true}};
+          smartHazardChanged();smartMsg().textContent='Added '+h.kind.replace('_',' ')+' to Hole '+mode.hole+'. Click another hazard, or cancel.';
+        }catch(e){if(smartHazardMode===mode)smartMsg().textContent='Smart hazard selection: '+e.message;}
+        finally{smartHazardBusy=false;}
+      })();
+      return true;
+    };
     $('#osmRemapHole').onclick=async()=>{
       const msg=$('#osmGuidedStatus'),button=$('#osmRemapHole');
       if(osmGuidedBusy||$('#osmAutoMap').disabled)return;
-      saveHoleToState();refreshFairwayGuide();osmGuideCapture=null;
+      cancelSmartHazard();saveHoleToState();refreshFairwayGuide();osmGuideCapture=null;
       const course=state.course,n=String(state.hole),h=course.holes[n],tee=h?.pins?.TEE,mid=h?.pins?.MID,manual=osmGuidePoints.get(n);
       if(!mapPointOK(tee)||!mapPointOK(mid)){msg.textContent='Place TEE and MID first.';return;}
       const direct=gpsMeters(tee,mid),length=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
@@ -1860,7 +1963,7 @@
       finally{osmGuidedBusy=false;button.disabled=false;$('#osmAutoMap').disabled=false;}
     };
     async function autoMapCourseFromOSM(){
-      saveHoleToState();
+      cancelSmartHazard();saveHoleToState();
       const courseAtStart=state.course;
       const originalMids=new Map(Object.entries(courseAtStart.holes||{}).filter(([,h])=>mapPointOK(h.pins?.MID)).map(([n,h])=>[n,{...h.pins.MID}]));
       const mids=Object.values(state.course.holes||{}).map(h=>h.pins?.MID).filter(mapPointOK);
