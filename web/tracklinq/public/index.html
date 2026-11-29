@@ -431,10 +431,20 @@
 
     async function loadCourses() {
       const idx = await getIndexFreshFirst();
-      courses = (idx.courses || []).map(c => ({
-        id: c.id,
-        name: c.name || c.id
-      }));
+      // Guest search prefers the published Enhanced version of an identical
+      // course name. Keep the full index for club PINs and saved GPS sessions.
+      const byName = new Map();
+      for (const c of (idx.courses || [])) {
+        if (!c?.id || c.active === false) continue;
+        const name = String(c.name || c.id).trim();
+        const key = name.toLowerCase().replace(/\s+/g, ' ');
+        const previous = byName.get(key);
+        const enhanced = /^dd-/i.test(String(c.id));
+        if (!previous || (enhanced && !/^dd-/i.test(String(previous.id)))) {
+          byName.set(key, {id:c.id,name});
+        }
+      }
+      courses = [...byName.values()];
     }
 
     function closeSuggestions() {
