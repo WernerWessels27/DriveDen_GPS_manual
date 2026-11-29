@@ -119,7 +119,7 @@
     <section class="mapperHighlight" id="osmAutoSection">
       <h3>Auto Map Course — TEE &amp; Smooth Hole Outlines</h3>
       <div class="muted">After importing an API course, automatically propose tee positions from OpenStreetMap hole routes and create smooth curved outlines. Uses available mapped geometry, including experimental polygon matching when numbered routes are missing, not AI image analysis. All points remain suggestions until reviewed.</div>
-      <div class="saveRow"><button id="osmAutoMap" type="button" style="background:#38b6ff;color:#03131f">Auto Map Course</button><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmOnlyMissing" checked style="width:auto"> Keep existing TEE/FRONT/BACK/outlines</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmPreferMappedMid" checked style="width:auto"> Prefer mapped green centre for MID</label></div>
+      <div class="saveRow"><button id="osmAutoMap" type="button" style="background:#38b6ff;color:#03131f">Auto Map Course</button><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmOnlyMissing" checked style="width:auto"> Keep existing TEE/FRONT/BACK/outlines</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmPreferMappedMid" style="width:auto"> Allow verified OSM green-centre adjustment (optional)</label></div>
       <div id="osmAutoMapStatus" class="status" role="status">Import an API course with MID coordinates first. Source: © OpenStreetMap contributors (ODbL).</div>
     </section>
 
@@ -761,6 +761,9 @@
             }).addTo(allHoleOverviewLayer);
           }
         }
+        if(n!==state.hole&&overviewPointOK(h.pins?.MID)){
+          L.circleMarker([h.pins.MID.lat,h.pins.MID.lng],{radius:5,color:'#fff',weight:2,fillColor:'#f59e0b',fillOpacity:1,interactive:false}).addTo(allHoleOverviewLayer);
+        }
         const anchor=overviewBadgePosition(h);
         if(!anchor)continue;
         visible++;
@@ -793,7 +796,7 @@
           }
         });
       }
-      message.textContent=visible+' numbered holes visible, '+outlined+' outlines. Blue = active, green = mapped, amber = incomplete. Click any number to select it.';
+      message.textContent=visible+' numbered holes visible, '+outlined+' outlines. Blue = active, green = mapped, amber = incomplete. Small orange dots = MID coordinates. Click any number to select it.';
     }
     function fitMapToEntireCourse(){
       const coords=[];
@@ -1747,6 +1750,8 @@
     }
     async function autoMapCourseFromOSM(){
       saveHoleToState();
+      const courseAtStart=state.course;
+      const originalMids=new Map(Object.entries(courseAtStart.holes||{}).filter(([,h])=>mapPointOK(h.pins?.MID)).map(([n,h])=>[n,{...h.pins.MID}]));
       const mids=Object.values(state.course.holes||{}).map(h=>h.pins?.MID).filter(mapPointOK);
       const msg=$('#osmAutoMapStatus'),button=$('#osmAutoMap');
       if(mids.length<3){msg.textContent='First import an API course with at least three mapped MID points.';return;}
@@ -1768,11 +1773,21 @@
           body:JSON.stringify({lat,lng,radius,detailed:true})});
         const data=await response.json();
         if(!response.ok||!data.ok){if(response.status===401)mapperPublishSecret='';throw Error(data.error||'Map request failed');}
+        if(state.course!==courseAtStart)throw Error('Course changed while fetching OSM features. Retry for the selected course.');
         const outcome=suggestOSMGeometry(data.features,!!$('#osmOnlyMissing').checked);
         const fallback=osmFeatureFallback(data.features);
+        let restored=0;
+        for(const [n,mid] of originalMids){
+          const h=state.course.holes[n];if(!h)continue;
+          h.pins=h.pins||{};
+          if(!mapPointOK(h.pins.MID)||(!$('#osmPreferMappedMid').checked&&gpsMeters(mid,h.pins.MID)>.01)){h.pins.MID={...mid};restored++;}
+        }
+        loadHoleToUI();
+        const midCount=Object.values(state.course.holes||{}).filter(h=>mapPointOK(h.pins?.MID)).length;
+
         const preview=outcome.notes.slice(0,7).join(' • ');
         msg.textContent=`OSM matched ${outcome.matched}/${state.holeCount} hole routes. Added ${outcome.teeN} TEE, ${outcome.edgesN} FRONT/BACK, ${outcome.outlineN} curved outlines and mapped ${outcome.hazardN} hole hazards; switched ${outcome.midN} MID positions to mapped green centres (API reference retained). ${outcome.disagree} API MID positions differ from OSM greens. ${preview} ${outcome.notes.length>7?' …':''} All suggestions require satellite review. © OpenStreetMap contributors (ODbL).`;
-        msg.textContent+=' Feature fallback: '+fallback.matched+' holes reviewed; added '+fallback.teeN+' tees, '+fallback.edgesN+' edges, '+fallback.outlineN+' outlines, '+fallback.hazardN+' hazards. Retrieved features: '+JSON.stringify(fallback.counts)+'. '+fallback.notes.slice(0,18).join(' • ');
+        msg.textContent+=' MID audit: '+originalMids.size+' before / '+midCount+' after; '+restored+' restored. Feature fallback: '+fallback.matched+' holes reviewed; added '+fallback.teeN+' tees, '+fallback.edgesN+' edges, '+fallback.outlineN+' outlines, '+fallback.hazardN+' hazards. Retrieved features: '+JSON.stringify(fallback.counts)+'. '+fallback.notes.slice(0,18).join(' • ');
         if(!outcome.matched&&!fallback.matched){
           const routes=(data.features||[]).filter(f=>f.tags?.golf==='hole').length;
           msg.textContent+=routes
