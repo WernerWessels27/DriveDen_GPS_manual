@@ -1794,7 +1794,6 @@
         const mid=h.pins.MID,L=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
         if(!Number.isFinite(L)||L<60||L>850){notes.push('H'+n+': recovery needs scorecard length');continue;}
         const prev=holes[String(Number(n)-1)]?.pins?.MID;
-        const next=holes[String(Number(n)+1)]?.pins?.TEE;
         // Hole 1 has no previous-hole anchor; avoid assuming 18 finishes nearby.
         const gs=greens.map(g=>({g,d:boundary(mid,g),centre:gpsMeters(mid,g.c)}))
           .filter(x=>x.d<=22&&x.centre<=55&&!entries.some(([k,v])=>k!==n&&mapPointOK(v.pins?.MID)&&boundary(v.pins.MID,x.g)+8<x.d))
@@ -1836,7 +1835,8 @@
         const route=simplifyRoute(best.path,6)||best.path;
         const width=Number(h.outlineWidthM)||currentOutlineWidth(),outline=smoothCorridor(route,width);
         if(!outline||outline.length<6){notes.push('H'+n+': recovery outline failed');continue;}
-        const edges=green?osmGreenEdges(green.p,route):null;
+        const edgeRoute=h.outline?.length>=6&&(h.outlineControlPoints||[]).filter(mapPointOK).length>=2?h.outlineControlPoints.filter(mapPointOK):route;
+        const edges=green?osmGreenEdges(green.p,edgeRoute):null;
         // Do not invent a green polygon. Partial recovery is allowed and flagged.
         const copy=JSON.parse(JSON.stringify(h));
         if(!fixed){copy.pins.TEE={...best.t.c};copy.osmTeeSuggestion={source:'OSM course sequence recovery',reviewed:false,teeId:best.t.f.id};}
