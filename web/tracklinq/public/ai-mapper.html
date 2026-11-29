@@ -71,6 +71,34 @@
     .dd-hole-number:hover{transform:scale(1.15)}
     #toggleCourseOverview[aria-pressed="true"]{background:#0ea5e9;color:#03131f;border-color:#0284c7}
 
+ 
+    /* Mapping workstation: keep frequent edits together, secondary tools folded. */
+    .panel{box-sizing:border-box;width:min(430px,94vw);max-height:none;bottom:10px;padding:12px;overscroll-behavior:contain}
+    .panel input,.panel select,.panel button{box-sizing:border-box;max-width:100%;min-width:0}
+    .panel .row>div,.panel label{min-width:0}
+    .panel .row input,.panel .row select,.panel .group select{width:100%}
+    .panel h3{margin:8px 0 5px}
+    .panel .saveRow{gap:5px;margin-top:5px}
+    .panel button{padding:7px 9px;font-size:12px}
+    .panel .toolgrid{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+    .panel .tool{padding:7px;gap:5px;font-size:12px;min-width:0}
+    .dd-section{border:1px solid var(--border);border-radius:10px;margin:9px 0;background:#fff;padding:8px}
+    .dd-section>summary,.dd-subdetails>summary{font-size:13px;font-weight:800;cursor:pointer;padding:4px}
+    .dd-subdetails{margin:6px 0}
+    .dd-workspace{margin-top:8px}
+    .dd-group{border-bottom:1px solid var(--border);padding:8px 0}
+    .dd-sticky-hole{position:sticky;top:0;z-index:2;background:#fff;border-bottom:2px solid #38b6ff;padding:4px 0 8px}
+    .dd-hole-nav{display:flex;gap:4px;align-items:stretch}
+    .dd-hole-nav button{font-size:20px;line-height:1;padding:4px 10px}
+    .dd-hole-nav select{flex:1;width:auto!important}
+    #courseOverviewPanel{background:none;border:0;padding:0;margin:5px 0}
+    #courseOverviewStatus{font-size:11px}
+    #osmAutoSection{margin:0 0 8px;padding:8px}
+    #osmAutoMapStatus{max-height:85px;overflow:auto}
+    #mappedHazardList{max-height:180px;overflow:auto}
+    .dd-save .saveRow{margin-top:0}
+    @media(min-width:850px){#map{left:450px}.panel{width:430px}}
+    @media(max-width:600px){.panel{top:auto;bottom:6px;left:6px;width:calc(100% - 12px);max-height:46dvh;padding:8px}#map{bottom:47dvh}.dd-sticky-hole{position:relative}}
   </style>
 </head>
 <body>
@@ -90,7 +118,35 @@
       </div>
     </div>
 
-    <h3>Go To Course</h3>
+    <div class="row">
+      <div>
+        <label class="muted">10-digit PIN</label>
+        <div class="dd-pin-row"><input id="coursePin" placeholder="Auto-generated 10-digit PIN" maxlength="10" autocomplete="off" inputmode="numeric" /><button id="generateCoursePin" type="button" title="Generate a new 10-digit numeric PIN">Regenerate</button></div>
+      </div>
+      <div>
+        <label class="muted"># Holes</label>
+        <select id="holeCount">
+          <option>9</option><option selected>18</option><option>27</option><option>36</option>
+        </select>
+      </div>
+    </div>
+
+<details class="dd-section" open><summary>1. Load course</summary>    <h3>Import from Golf Courses API (South Africa)</h3>
+    <div class="muted">Load an API scorecard and any available green centres, then add TEE, FRONT, BACK and hole outlines yourself. Your existing course files are not overwritten.</div>
+    <div class="row" style="margin-top:8px;">
+      <input id="apiMapperSearch" placeholder="Search course name..." autocomplete="off" />
+      <button id="apiMapperSearchBtn">Search API</button>
+    </div>
+    <div id="apiMapperResults" style="display:grid;gap:6px;margin-top:8px;"></div>
+    <div class="saveRow"><button id="apiMapperMoreBtn" disabled style="display:none">Load More Courses</button><button id="apiMapperImportBtn" disabled>Import Selected Course</button></div>
+    <div id="apiMapperStatus" class="status" role="status">Search online to import a course.</div>
+
+      <div class="row" style="margin-top:10px;">
+        <select id="publishedCourseSelect" aria-label="Published courses"><option value="">Published courses…</option></select>
+        <button id="loadPublishedCourse" type="button">Open Published Course</button>
+      </div>
+      <div class="saveRow"><button id="refreshPublishedCourses" type="button">Refresh Published List</button></div>
+<details class="dd-subdetails"><summary>Jump to coordinates</summary>    <h3>Go To Course</h3>
     <div class="row">
       <div>
         <label class="muted">Latitude</label>
@@ -106,114 +162,20 @@
     </div>
 
 
-    <h3>Import from Golf Courses API (South Africa)</h3>
-    <div class="muted">Load an API scorecard and any available green centres, then add TEE, FRONT, BACK and hole outlines yourself. Your existing course files are not overwritten.</div>
-    <div class="row" style="margin-top:8px;">
-      <input id="apiMapperSearch" placeholder="Search course name..." autocomplete="off" />
-      <button id="apiMapperSearchBtn">Search API</button>
-    </div>
-    <div id="apiMapperResults" style="display:grid;gap:6px;margin-top:8px;"></div>
-    <div class="saveRow"><button id="apiMapperMoreBtn" disabled style="display:none">Load More Courses</button><button id="apiMapperImportBtn" disabled>Import Selected Course</button></div>
-    <div id="apiMapperStatus" class="status" role="status">Search online to import a course.</div>
-
+</details></details>
+<div class="dd-workspace">
     <section class="mapperHighlight" id="osmAutoSection">
-      <h3>Auto Map Course — TEE &amp; Smooth Hole Outlines</h3>
-      <div class="muted">After importing an API course, automatically propose tee positions from OpenStreetMap hole routes and create smooth curved outlines. Uses available mapped geometry, including experimental polygon matching when numbered routes are missing, not AI image analysis. All points remain suggestions until reviewed.</div>
+      <h3>Course automation</h3>
+      
       <div class="saveRow"><button id="osmAutoMap" type="button" style="background:#38b6ff;color:#03131f">Auto Map Course</button><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmOnlyMissing" checked style="width:auto"> Keep existing TEE/FRONT/BACK/outlines</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmPreferMappedMid" style="width:auto"> Allow verified OSM green-centre adjustment (optional)</label></div>
-      <div class="saveRow"><button id="osmGuidePoint" type="button">Set Fairway Guide (optional)</button><button id="osmClearGuide" type="button">Clear Guide</button><button id="osmRemapHole" type="button" style="background:#38b6ff;color:#03131f">Remap Selected Hole</button></div>
-      <div id="osmGuidedStatus" class="status" role="status">Correct the TEE on the selected hole, then remap. Optional guide point helps with doglegs. Only this hole is changed.</div>
       <div id="osmAutoMapStatus" class="status" role="status">Import an API course with MID coordinates first. Source: © OpenStreetMap contributors (ODbL).</div>
     </section>
 
-    <section class="mapperHighlight" id="aiFallbackSection">
-      <h3>AI Mapping — experimental fallback</h3>
-      <div class="muted">Use Auto Map Course first. Submit licensed georeferenced aerial imagery to the connected GPU engine, then review candidates before accepting. Existing geometry is preserved. Automatic imagery acquisition and automatic whole-course hole matching are not yet enabled.</div>
-      <div class="saveRow"><button id="aiExportContext" type="button">Export AI Course Context</button><button id="aiChooseGeoJSON" type="button">Import AI GeoJSON</button></div>
-      <div style="margin-top:10px">
-        <strong>Auto Map with AI — from Golf API coordinates</strong>
-        <div class="muted">Select a hole. Uses its existing MID, scorecard length and any mapped TEE to request imagery from the configured licensed provider. One hole per job initially; review results before accepting.</div>
-        <div class="saveRow"><button id="aiProviderCheck" type="button">Check Imagery Provider</button><button id="aiMapFromCoords" type="button" style="background:#38b6ff;color:#03131f">AI Map Selected Hole</button></div>
-        <div id="aiProviderStatus" class="status">Imagery provider not checked.</div>
-        <strong>Alternative: imagery upload</strong>
-        <div class="muted">RGB 8-bit georeferenced GeoTIFF, up to 2048 × 2048 pixels and 5 MB per job. Use imagery you have permission to analyse commercially. One tile at a time; review all results. Ordinary screenshots do not contain GPS coordinates.</div>
-        <label>Imagery source and licence<input id="aiImagerySource" maxlength="500" placeholder="Provider, licence or permission reference"></label>
-        <label style="display:flex;align-items:center;gap:6px"><input id="aiImageryRights" type="checkbox" style="width:auto"> I have permission to process this imagery and use the derived geometry.</label>
-        <input id="aiImageryFile" type="file" accept=".tif,.tiff,image/tiff">
-        <div class="saveRow"><button id="aiMapSubmit" type="button" style="background:#38b6ff;color:#03131f">Auto Map with AI</button><button id="aiMapStatus" type="button">Refresh Mapping Status</button><button id="aiMapCancel" type="button">Cancel Mapping Job</button></div>
-        <div id="aiMapJobStatus" class="status" role="status">No mapping job submitted.</div>
-      </div>
-      <input type="file" id="aiGeoJSONFile" accept=".geojson,.json,application/json" hidden>
-      <div class="saveRow"><button id="aiConnectionTest" type="button">Check GPU Connection</button><button id="aiSmokeTest" type="button">Test SAM 3 (GPU)</button><button id="aiSmokeStatus" type="button">Refresh Test Status</button></div>
-      <div class="saveRow"><button id="aiDiagnostics" type="button">GPU Diagnostics</button><button id="aiExpandPool" type="button">Expand GPU Pool</button><button id="aiCancelTest" type="button">Cancel Existing Test</button></div>
-      <pre id="aiDiagnosticOutput" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto"></pre>
-      <div id="aiConnectionStatus" class="status" role="status">GPU connection not checked. SAM 3 test uses paid GPU time.</div>
-      <div id="aiCandidateStatus" class="status" role="status">No AI candidates loaded.</div>
-      <div id="aiCandidateList"></div>
-      <div class="saveRow"><button id="aiClearPreview" type="button">Clear AI Preview</button></div>
-    </section>
 
-    <section class="mapperHighlight">
-      <h3>Smooth Outline — TEE to GREEN</h3>
-      <div class="muted">Creates an <strong>estimated curved hole corridor</strong> using the imported hole route, or a straight line from TEE to GREEN if no route exists. In MOVE mode, drag the few blue <strong>centreline</strong> controls to follow a dogleg. Change the width to adjust all smooth hole boundaries together.</div>
-      <div class="row" style="margin-top:9px;align-items:end">
-        <label>Full outline width — all smooth holes (metres)<input type="number" id="autoOutlineWidth" min="20" max="120" step="5" value="65" /></label>
-        <button id="autoOutlineCurrent" type="button">Outline Current Hole</button>
-      </div>
-      <div class="saveRow"><button id="autoOutlineAll" type="button">Outline All Holes with TEE + GREEN</button><button id="suggestGreenEdges" type="button">Suggest FRONT/BACK from TEE + MID</button></div>
-      <div style="margin-top:9px"><strong>Mapped hazards — selected hole</strong><div class="saveRow"><button id="smartHazardAdd" type="button" style="background:#38b6ff;color:#03131f">Smart Hazard Selection</button><button id="smartHazardRemove" type="button">Remove Hazard by Click</button><button id="smartHazardCancel" type="button">Cancel Selection</button></div><div id="smartHazardStatus" class="status" role="status">Select a mapped bunker or water hazard by clicking inside it.</div><div id="mappedHazardList" class="muted">Auto Map Course to find hazards.</div><div class="saveRow"><button id="drawWaterHazard" type="button">Draw Water Hazard</button><button id="drawBunkerHazard" type="button">Draw Bunker</button></div><div id="hazardDrawControls" class="saveRow" style="display:none"><button id="finishHazard" type="button">Finish Hazard</button><button id="undoHazard" type="button">Undo Point</button><button id="cancelHazard" type="button">Cancel</button></div><div class="muted">Click around the hazard boundary, then Finish Hazard.</div><div class="saveRow"><button id="clearMappedHazards" type="button">Remove All Hazards for This Hole</button></div></div>
-      <div id="autoOutlineStatus" class="status">Auto outlines are approximate. Adjust 2–6 centreline handles and width, then review on the satellite image.</div>
-    </section>
-
-    <h3>Imagery</h3>
-    <div class="muted">
-      Default is live Esri imagery. Load historic Wayback imagery, preview versions visually, then save the best-looking version into this course JSON.
-    </div>
-    <div class="saveRow">
-      <button id="liveImagery">Preview Live Esri</button>
-      <button id="previewMapbox">Preview Mapbox Satellite</button>
-      <button id="loadWayback">Load Historic Images</button>
-    </div>
-    <div class="row">
-      <button id="waybackOlder">Older</button>
-      <button id="waybackNewer">Newer</button>
-    </div>
-    <div class="group">
-      <label class="muted">Historic imagery version</label>
-      <select id="waybackSelect">
-        <option value="">Load historic images first</option>
-      </select>
-    </div>
-    <div class="group">
-      <label class="muted">GPS Esri detail level</label>
-      <select id="esriTileMaxZoom">
-        <option value="19" selected>Standard GPS tiles (z19 / current)</option>
-        <option value="20">Sharpest GPS tiles (z20 / mapper-style)</option>
-      </select>
-      <div class="muted">Use Sharpest when the deepest Esri zoom looks better for this course. Use Standard if the deepest tiles are missing or worse.</div>
-    </div>
-    <div class="saveRow">
-      <button id="useWaybackForCourse">Use Previewed Imagery For Course</button>
-      <button id="clearCourseImagery">Use Live Imagery For Course</button>
-    </div>
-    <div id="imageryStatus" class="status">Imagery: Live Esri</div>
-
-    <div class="row">
-      <div>
-        <label class="muted">10-digit PIN</label>
-        <div class="dd-pin-row"><input id="coursePin" placeholder="Auto-generated 10-digit PIN" maxlength="10" autocomplete="off" inputmode="numeric" /><button id="generateCoursePin" type="button" title="Generate a new 10-digit numeric PIN">Regenerate</button></div>
-      </div>
-      <div>
-        <label class="muted"># Holes</label>
-        <select id="holeCount">
-          <option>9</option><option selected>18</option><option>27</option><option>36</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="row">
+<div class="dd-sticky-hole"><h3>2. Map selected hole</h3>    <div class="row">
       <div>
         <label class="muted">Hole</label>
-        <select id="holeNo"></select>
+        <div class="dd-hole-nav"><button id="prevMappingHole" type="button" aria-label="Previous hole">‹</button><select id="holeNo"></select><button id="nextMappingHole" type="button" aria-label="Next hole">›</button></div>
       </div>
       <div class="row">
         <div>
@@ -228,8 +190,8 @@
     </div>
 
     <section class="mapperHighlight" id="courseOverviewPanel" aria-label="Course overview">
-      <h3>Whole Course Overview</h3>
-      <div class="muted">See every hole outline and numbered marker together. Click a hole number to make it active for editing; the other holes remain visible.</div>
+      
+      
       <div class="saveRow">
         <button id="toggleCourseOverview" type="button" aria-pressed="true">Show Selected Hole Only</button>
         <button id="fitEntireCourse" type="button">Fit All Holes</button>
@@ -238,7 +200,12 @@
       <div id="courseOverviewStatus" class="status" role="status">Numbers: blue = selected, green = mapped, amber = still missing data.</div>
     </section>
 
-    <h3>Place Pins</h3>
+      <div id="mappingCompleteness" class="status">Mapping completion: checking…</div>
+<div id="status" class="status" role="status"></div></div>
+<div class="dd-group"><h3>Remap &amp; guide</h3>      <div class="saveRow"><button id="osmGuidePoint" type="button">Set Fairway Guide (optional)</button><button id="osmClearGuide" type="button">Clear Guide</button><button id="osmRemapHole" type="button" style="background:#38b6ff;color:#03131f">Remap Selected Hole</button></div>
+      <div id="osmGuidedStatus" class="status" role="status">Correct the TEE on the selected hole, then remap. Optional guide point helps with doglegs. Only this hole is changed.</div>
+</div>
+<div class="dd-group">    <h3>Place Pins</h3>
     <div class="toolgrid" id="tools">
       <div class="tool" data-tool="TEE"><span>ðŸŒï¸â€â™‚ï¸</span><span>TEE</span></div>
       <div class="tool" data-tool="FRONT"><span class="dot" style="background:#ffffff"></span><span>FRONT</span></div>
@@ -271,7 +238,22 @@
       <button id="cancelOutline">Cancel Outline</button>
     </div>
 
-    <div class="saveRow">
+</div>
+<div class="dd-group">      <div style="margin-top:9px"><strong>Mapped hazards — selected hole</strong><div class="saveRow"><button id="smartHazardAdd" type="button" style="background:#38b6ff;color:#03131f">Smart Hazard Selection</button><button id="smartHazardRemove" type="button">Remove Hazard by Click</button><button id="smartHazardCancel" type="button">Cancel Selection</button></div><div id="smartHazardStatus" class="status" role="status">Select a mapped bunker or water hazard by clicking inside it.</div><details class="dd-subdetails"><summary>Assigned hazards / view or remove</summary><div id="mappedHazardList" class="muted">Auto Map Course to find hazards.</div></details><div class="saveRow"><button id="drawWaterHazard" type="button">Draw Water Hazard</button><button id="drawBunkerHazard" type="button">Draw Bunker</button></div><div id="hazardDrawControls" class="saveRow" style="display:none"><button id="finishHazard" type="button">Finish Hazard</button><button id="undoHazard" type="button">Undo Point</button><button id="cancelHazard" type="button">Cancel</button></div><div class="saveRow"><button id="clearMappedHazards" type="button">Remove All Hazards for This Hole</button></div></div>
+</div>
+<details class="dd-section"><summary>Outline width &amp; green edge tools</summary>    <section class="mapperHighlight">
+      <h3>Smooth Outline — TEE to GREEN</h3>
+      <div class="muted">Creates an <strong>estimated curved hole corridor</strong> using the imported hole route, or a straight line from TEE to GREEN if no route exists. In MOVE mode, drag the few blue <strong>centreline</strong> controls to follow a dogleg. Change the width to adjust all smooth hole boundaries together.</div>
+      <div class="row" style="margin-top:9px;align-items:end">
+        <label>Full outline width — all smooth holes (metres)<input type="number" id="autoOutlineWidth" min="20" max="120" step="5" value="65" /></label>
+        <button id="autoOutlineCurrent" type="button">Outline Current Hole</button>
+      </div>
+      <div class="saveRow"><button id="autoOutlineAll" type="button">Outline All Holes with TEE + GREEN</button><button id="suggestGreenEdges" type="button">Suggest FRONT/BACK from TEE + MID</button></div>
+      <div id="autoOutlineStatus" class="status">Auto outlines are approximate. Adjust 2–6 centreline handles and width, then review on the satellite image.</div>
+    </section>
+
+</details>
+<div class="dd-group dd-save">    <div class="saveRow">
       <button id="saveHole">Save Hole</button>
       <button id="clearHole">Clear Hole</button>
       <button id="downloadJson">Download Course JSON</button>
@@ -280,10 +262,11 @@
       <button id="loadLocal">Load Saved (Local)</button>
       <button id="saveLocal">Save (Local)</button>
     </div>
-    <section class="mapperHighlight">
+</div>
+</div>
+<details class="dd-section"><summary>3. Verify scorecard &amp; publish</summary>    <section class="mapperHighlight">
       <h3>Publish Enhanced Course (PostgreSQL)</h3>
       <div class="muted">Publishes fully mapped, verified courses straight to Enhanced Search. Existing GitHub courses and PIN access are unchanged. To reopen a published course, choose it below.</div>
-      <div id="mappingCompleteness" class="status">Mapping completion: checking…</div>
       <section class="mapperHighlight" style="background:#fff;margin-top:10px" id="strokeIndexEditor">
         <h3>Stroke Index Assistant (Any Course)</h3>
         <div class="muted">Verified Stroke Indexes are loaded automatically when a matching course scorecard is available. Otherwise SI is loaded from the course API when provided. If anything is missing, upload the club's scorecard photo/PDF or paste scorecard text here. The reader suggests all hole indexes for you to review. It never changes your mapped coordinates.</div>
@@ -314,11 +297,6 @@
         <div class="muted" style="margin-top:7px">Historic George SI is offered for comparison only; older scorecards can differ. All automated and scanned indexes require confirmation against a current club card. The reader uses client-side PDF/OCR libraries when needed and requires internet for the first library download.</div>
       </section>
       <div class="muted" style="margin-top:5px">Imported OSM geometry: © OpenStreetMap contributors (ODbL). Review usage and attribution obligations before publishing commercial course datasets.</div>
-      <div class="row" style="margin-top:10px;">
-        <select id="publishedCourseSelect" aria-label="Published courses"><option value="">Published courses…</option></select>
-        <button id="loadPublishedCourse" type="button">Open Published Course</button>
-      </div>
-      <div class="saveRow"><button id="refreshPublishedCourses" type="button">Refresh Published List</button></div>
       <label style="display:block;margin-top:9px;">Scorecard verification source (e.g. official club card and date)
         <input id="scorecardSource" placeholder="Official club scorecard, checked on…" maxlength="180" />
       </label>
@@ -327,8 +305,70 @@
       <div class="saveRow"><button id="publishEnhanced" type="button" style="background:#16a34a;color:#fff">Publish to DriveDen Enhanced</button></div>
       <div id="publishStatus" class="status" role="status">To publish, map every hole and set the Railway MAPPER_PUBLISH_TOKEN.</div>
     </section>
-    <div id="status" class="status"></div>
-  </div>
+</details>
+<details class="dd-section"><summary>Imagery settings</summary>    <h3>Imagery</h3>
+    <div class="muted">
+      Default is live Esri imagery. Load historic Wayback imagery, preview versions visually, then save the best-looking version into this course JSON.
+    </div>
+    <div class="saveRow">
+      <button id="liveImagery">Preview Live Esri</button>
+      <button id="previewMapbox">Preview Mapbox Satellite</button>
+      <button id="loadWayback">Load Historic Images</button>
+    </div>
+    <div class="row">
+      <button id="waybackOlder">Older</button>
+      <button id="waybackNewer">Newer</button>
+    </div>
+    <div class="group">
+      <label class="muted">Historic imagery version</label>
+      <select id="waybackSelect">
+        <option value="">Load historic images first</option>
+      </select>
+    </div>
+    <div class="group">
+      <label class="muted">GPS Esri detail level</label>
+      <select id="esriTileMaxZoom">
+        <option value="19" selected>Standard GPS tiles (z19 / current)</option>
+        <option value="20">Sharpest GPS tiles (z20 / mapper-style)</option>
+      </select>
+      <div class="muted">Use Sharpest when the deepest Esri zoom looks better for this course. Use Standard if the deepest tiles are missing or worse.</div>
+    </div>
+    <div class="saveRow">
+      <button id="useWaybackForCourse">Use Previewed Imagery For Course</button>
+      <button id="clearCourseImagery">Use Live Imagery For Course</button>
+    </div>
+    <div id="imageryStatus" class="status">Imagery: Live Esri</div>
+
+</details>
+<details class="dd-section"><summary>Experimental AI / GPU tools</summary>    <section class="mapperHighlight" id="aiFallbackSection">
+      <h3>AI Mapping — experimental fallback</h3>
+      <div class="muted">Use Auto Map Course first. Submit licensed georeferenced aerial imagery to the connected GPU engine, then review candidates before accepting. Existing geometry is preserved. Automatic imagery acquisition and automatic whole-course hole matching are not yet enabled.</div>
+      <div class="saveRow"><button id="aiExportContext" type="button">Export AI Course Context</button><button id="aiChooseGeoJSON" type="button">Import AI GeoJSON</button></div>
+      <div style="margin-top:10px">
+        <strong>Auto Map with AI — from Golf API coordinates</strong>
+        <div class="muted">Select a hole. Uses its existing MID, scorecard length and any mapped TEE to request imagery from the configured licensed provider. One hole per job initially; review results before accepting.</div>
+        <div class="saveRow"><button id="aiProviderCheck" type="button">Check Imagery Provider</button><button id="aiMapFromCoords" type="button" style="background:#38b6ff;color:#03131f">AI Map Selected Hole</button></div>
+        <div id="aiProviderStatus" class="status">Imagery provider not checked.</div>
+        <strong>Alternative: imagery upload</strong>
+        <div class="muted">RGB 8-bit georeferenced GeoTIFF, up to 2048 × 2048 pixels and 5 MB per job. Use imagery you have permission to analyse commercially. One tile at a time; review all results. Ordinary screenshots do not contain GPS coordinates.</div>
+        <label>Imagery source and licence<input id="aiImagerySource" maxlength="500" placeholder="Provider, licence or permission reference"></label>
+        <label style="display:flex;align-items:center;gap:6px"><input id="aiImageryRights" type="checkbox" style="width:auto"> I have permission to process this imagery and use the derived geometry.</label>
+        <input id="aiImageryFile" type="file" accept=".tif,.tiff,image/tiff">
+        <div class="saveRow"><button id="aiMapSubmit" type="button" style="background:#38b6ff;color:#03131f">Auto Map with AI</button><button id="aiMapStatus" type="button">Refresh Mapping Status</button><button id="aiMapCancel" type="button">Cancel Mapping Job</button></div>
+        <div id="aiMapJobStatus" class="status" role="status">No mapping job submitted.</div>
+      </div>
+      <input type="file" id="aiGeoJSONFile" accept=".geojson,.json,application/json" hidden>
+      <div class="saveRow"><button id="aiConnectionTest" type="button">Check GPU Connection</button><button id="aiSmokeTest" type="button">Test SAM 3 (GPU)</button><button id="aiSmokeStatus" type="button">Refresh Test Status</button></div>
+      <div class="saveRow"><button id="aiDiagnostics" type="button">GPU Diagnostics</button><button id="aiExpandPool" type="button">Expand GPU Pool</button><button id="aiCancelTest" type="button">Cancel Existing Test</button></div>
+      <pre id="aiDiagnosticOutput" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto"></pre>
+      <div id="aiConnectionStatus" class="status" role="status">GPU connection not checked. SAM 3 test uses paid GPU time.</div>
+      <div id="aiCandidateStatus" class="status" role="status">No AI candidates loaded.</div>
+      <div id="aiCandidateList"></div>
+      <div class="saveRow"><button id="aiClearPreview" type="button">Clear AI Preview</button></div>
+    </section>
+
+</details>
+</div>
 
   <script>
     // --- Map & Tiles ---
@@ -886,6 +926,15 @@
       state.hole = parseInt(e.target.value,10);
       loadHoleToUI();
     });
+
+    function stepMappingHole(delta){
+      const next=Number(state.hole)+delta;
+      if(next<1||next>state.holeCount)return;
+      $('#holeNo').value=String(next);
+      $('#holeNo').dispatchEvent(new Event('change'));
+    }
+    $('#prevMappingHole').onclick=()=>stepMappingHole(-1);
+    $('#nextMappingHole').onclick=()=>stepMappingHole(1);
 
     // Tools activation
     $$('#tools .tool').forEach(t=>{
