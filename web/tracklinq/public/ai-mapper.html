@@ -1951,7 +1951,7 @@
     };
     $('#osmGuidePoint').onclick=()=>{
       refreshFairwayGuide();
-      setTool('MOVE');$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
+      setTool('MOVE');$$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
       osmGuideCapture={course:state.course,hole:state.hole};
       $('#osmGuidedStatus').textContent='Click once on the fairway bend for Hole '+state.hole+'.';
     };
@@ -2015,7 +2015,7 @@
       if(smartHazardBusy||osmGuidedBusy||$('#osmAutoMap').disabled){smartMsg().textContent='Mapping is busy. Finish the current operation first.';return;}
       const course=state.course,hole=state.hole;
       if(!course.holes[String(hole)]){smartMsg().textContent='Select a hole first.';return;}
-      setTool('MOVE');$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
+      setTool('MOVE');$$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
       osmGuideCapture=null;
       // MOVE schedules a UI refresh which cancels tools; arm after that refresh.
       setTimeout(()=>{
@@ -2124,7 +2124,7 @@
         course.holes[n]=next;
         course.mappingSources={...(course.mappingSources||{}),osm:{attribution:'© OpenStreetMap contributors',licence:'ODbL',reviewRequired:true}};
         if(!course.verification)course.verification={};course.verification.coordinatesChecked=false;$('#verifyCoordinates').checked=false;
-        setTool('MOVE');$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));loadHoleToUI();fitMapToCurrentHole();
+        setTool('MOVE');$$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));loadHoleToUI();fitMapToCurrentHole();
         msg.textContent='Hole '+n+' remapped via '+method+'. TEE/MID unchanged. '+(edges?'FRONT/BACK recalculated.':'No confident green polygon; existing FRONT/BACK retained or left missing.')+' '+hazards+' OSM hazard assignments. Review before publishing.';
       }catch(e){msg.textContent='Guided remap: '+e.message;}
       finally{osmGuidedBusy=false;button.disabled=false;$('#osmAutoMap').disabled=false;}
