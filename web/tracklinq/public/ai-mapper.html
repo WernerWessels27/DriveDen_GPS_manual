@@ -1504,6 +1504,7 @@
         const existing=Array.isArray(hole.hazards)?hole.hazards:[];
         const retained=onlyMissing?existing:existing.filter(h=>h.manual||String(h.id).startsWith('manual-'));
         const excluded=new Set([...(hole.excludedHazardIds||[]),...retained.map(h=>h.id)]);
+        const normalizedExcluded=new Set([...excluded].map(osmHazardKey));
         const route=(hole.outlineControlPoints||[]).filter(mapPointOK);
         if(route.length<2&&mapPointOK(hole.pins?.TEE)&&mapPointOK(hole.pins?.MID))route.push(hole.pins.TEE,hole.pins.MID);
         if(route.length<2)continue;
@@ -1517,7 +1518,7 @@
         const inside=(p,poly)=>{let v=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)v=!v;}return v;};
         const found=[];
         for(const h of candidates){
-          if(excluded.has(h.id))continue;
+          if(excluded.has(h.id)||normalizedExcluded.has(osmHazardKey(h.id)))continue;
           const pts=h.points.map(xy);let near=Infinity;
           if(outline.length>=4){
             if(pts.some(p=>inside(p,outline))||(h.kind!=='water_line'&&outline.some(p=>inside(p,pts))))near=0;
