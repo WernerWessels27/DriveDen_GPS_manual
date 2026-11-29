@@ -1696,10 +1696,14 @@
       for(const [n,h] of mids){
         const mid=h.pins.MID;
         if(mapPointOK(h.pins.TEE)&&mapPointOK(h.pins.FRONT)&&mapPointOK(h.pins.BACK)&&h.outline?.length>=6)continue;
-        const candidates=greens.map(g=>({g,d:gpsMeters(mid,g.centre),contains:aiContains(mid,g.points)}))
-          .filter(x=>x.contains||x.d<35).sort((a,b)=>Number(b.contains)-Number(a.contains)||a.d-b.d);
+        const candidates=greens.map(g=>{
+          const contains=aiContains(mid,g.points);
+          const edgeDistance=Math.min(...g.points.slice(1).map((p,i)=>distanceToSegment(mid,g.points[i],p).distance));
+          return {g,d:gpsMeters(mid,g.centre),contains,edgeDistance:contains?0:edgeDistance};
+        })
+          .filter(x=>x.contains||x.d<35||x.edgeDistance<12).sort((a,b)=>Number(b.contains)-Number(a.contains)||a.edgeDistance-b.edgeDistance||a.d-b.d);
         const g=candidates[0]?.g;
-        if(!g||(!candidates[0].contains&&candidates[1]&&candidates[1].d-candidates[0].d<12)){notes.push('H'+n+': no unambiguous green polygon');continue;}
+        if(!g||(!candidates[0].contains&&candidates[1]&&candidates[1].edgeDistance-candidates[0].edgeDistance<8&&candidates[1].d-candidates[0].d<12)){notes.push('H'+n+': no unambiguous green polygon');continue;}
         if(mids.some(([other,hh])=>other!==n&&gpsMeters(hh.pins.MID,g.centre)+10<gpsMeters(mid,g.centre))){notes.push('H'+n+': green belongs nearer another MID');continue;}
         const length=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
         let tee=h.pins.TEE,selected=null,routeFairway=null;
@@ -1714,6 +1718,8 @@
             if(ref!==null&&ref!==Number(n))return null;
             const previousDist=mapPointOK(previous)?gpsMeters(previous,t.centre):null;
             const score=err+(f?f.distance*.55:45)+(previousDist===null?0:Math.min(previousDist,250)*.18)-(ref===Number(n)?65:0);
+            // Reject a tee cluster that is already reserved for another mapped hole.
+            if(mids.some(([other,hh])=>other!==n&&mapPointOK(hh.pins?.TEE)&&gpsMeters(hh.pins.TEE,t.centre)<25))return null;
             return {t,f,score,err,ref,previousDist};
           }).filter(Boolean).sort((a,b)=>a.score-b.score);
           const best=ranked[0];
@@ -1722,7 +1728,7 @@
           }else{notes.push('H'+n+': tee ambiguous or missing');}
         }
         if(!mapPointOK(tee))continue;
-        if(selected){h.pins.TEE={...tee};used.add(selected.id);teeN++;h.osmTeeSuggestion={source:'OSM feature matching (experimental)',reviewed:false,teeId:selected.f.id};}
+        if(selected){h.pins.TEE={...tee};used.add(selected.id);for(const t of tees)if(gpsMeters(t.centre,selected.centre)<25)used.add(t.id);teeN++;h.osmTeeSuggestion={source:'OSM feature matching (experimental)',reviewed:false,teeId:selected.f.id};}
         let path=[tee];
         if(routeFairway&&gpsMeters(tee,routeFairway.centre)>20&&gpsMeters(routeFairway.centre,mid)>20)path.push(routeFairway.centre);
         path.push(mid);
@@ -1785,9 +1791,10 @@
         loadHoleToUI();
         const midCount=Object.values(state.course.holes||{}).filter(h=>mapPointOK(h.pins?.MID)).length;
 
-        const preview=outcome.notes.slice(0,7).join(' • ');
-        msg.textContent=`OSM matched ${outcome.matched}/${state.holeCount} hole routes. Added ${outcome.teeN} TEE, ${outcome.edgesN} FRONT/BACK, ${outcome.outlineN} curved outlines and mapped ${outcome.hazardN} hole hazards; switched ${outcome.midN} MID positions to mapped green centres (API reference retained). ${outcome.disagree} API MID positions differ from OSM greens. ${preview} ${outcome.notes.length>7?' …':''} All suggestions require satellite review. © OpenStreetMap contributors (ODbL).`;
-        msg.textContent+=' MID audit: '+originalMids.size+' before / '+midCount+' after; '+restored+' restored. Feature fallback: '+fallback.matched+' holes reviewed; added '+fallback.teeN+' tees, '+fallback.edgesN+' edges, '+fallback.outlineN+' outlines, '+fallback.hazardN+' hazards. Retrieved features: '+JSON.stringify(fallback.counts)+'. '+fallback.notes.slice(0,18).join(' • ');
+        const allHoles=Object.entries(state.course.holes||{});
+        const complete=allHoles.filter(([,h])=>['TEE','FRONT','MID','BACK'].every(k=>mapPointOK(h.pins?.[k]))&&h.outline?.length>=6);
+        const incomplete=allHoles.filter(([n])=>!complete.some(([k])=>k===n)).map(([n])=>'H'+n);
+        msg.textContent='Auto Map: '+complete.length+'/'+state.holeCount+' holes with complete geometry (review required). Added '+(outcome.teeN+fallback.teeN)+' tees, '+(outcome.edgesN+fallback.edgesN)+' FRONT/BACK points, '+(outcome.outlineN+fallback.outlineN)+' outlines and '+(outcome.hazardN+fallback.hazardN)+' hazard assignments. MID audit: '+originalMids.size+' before / '+midCount+' after; '+restored+' restored. Methods: '+outcome.matched+' numbered routes, '+fallback.matched+' feature matches. Incomplete: '+(incomplete.join(', ')||'none')+'. Retrieved features: '+JSON.stringify(fallback.counts)+'. '+fallback.notes.join(' • ')+' © OpenStreetMap contributors (ODbL).';
         if(!outcome.matched&&!fallback.matched){
           const routes=(data.features||[]).filter(f=>f.tags?.golf==='hole').length;
           msg.textContent+=routes
