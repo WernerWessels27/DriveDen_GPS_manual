@@ -96,6 +96,9 @@
     #osmAutoSection{margin:0 0 8px;padding:8px}
     #osmAutoMapStatus{max-height:85px;overflow:auto}
     #mappedHazardList{max-height:180px;overflow:auto}
+    #smartHazardAdd[aria-pressed='true'],#smartHazardRemove[aria-pressed='true']{outline:3px solid #16a34a;background:#dcfce7!important;color:#14532d!important}
+    #smartHazardStatus{font-weight:600;min-height:18px}
+    .dd-hole-number.selected{cursor:grab}
     .dd-save .saveRow{margin-top:0}
     @media(min-width:850px){#map{left:450px}.panel{width:430px}}
     @media(max-width:600px){.panel{top:auto;bottom:6px;left:6px;width:calc(100% - 12px);max-height:46dvh;padding:8px}#map{bottom:47dvh}.dd-sticky-hole{position:relative}}
@@ -202,8 +205,8 @@
 
       <div id="mappingCompleteness" class="status">Mapping completion: checking…</div>
 <div id="status" class="status" role="status"></div></div>
-<div class="dd-group"><h3>Remap &amp; guide</h3>      <div class="saveRow"><button id="osmGuidePoint" type="button">Set Fairway Guide (optional)</button><button id="osmClearGuide" type="button">Clear Guide</button><button id="osmRemapHole" type="button" style="background:#38b6ff;color:#03131f">Remap Selected Hole</button></div>
-      <div id="osmGuidedStatus" class="status" role="status">Correct the TEE on the selected hole, then remap. Optional guide point helps with doglegs. Only this hole is changed.</div>
+<div class="dd-group"><h3>Remap &amp; guide</h3>      <div class="saveRow"><button id="osmGuidePoint" type="button" hidden>Set Fairway Guide (optional)</button><button id="osmClearGuide" type="button">Clear Guide</button><button id="osmRemapHole" type="button" style="background:#38b6ff;color:#03131f">Remap Selected Hole</button></div>
+      <div id="osmGuidedStatus" class="status" role="status">Drag the selected hole number onto the fairway to reshape its outline, or correct TEE and click Remap Selected Hole.</div>
 </div>
 <div class="dd-group">    <h3>Place Pins</h3>
     <div class="toolgrid" id="tools">
@@ -763,6 +766,7 @@
         && Math.abs(Number(p.lat))<=90 && Math.abs(Number(p.lng))<=180;
     }
     function overviewBadgePosition(h){
+      if(overviewPointOK(h?.fairwayGuidePoint))return h.fairwayGuidePoint;
       const controls=(h?.outlineControlPoints||[]).filter(overviewPointOK);
       if(controls.length>=2){
         const mid=Math.floor((controls.length-1)/2),a=controls[mid],b=controls[mid+1];
@@ -783,14 +787,11 @@
       button.textContent=state.allHolesVisible?'Show Selected Hole Only':'Show All Holes';
       button.setAttribute('aria-pressed',String(state.allHolesVisible));
       const message=$('#courseOverviewStatus');
-      if(!state.allHolesVisible){
-        message.textContent='Selected hole only. Use Show All Holes to restore the full-course view.';
-        return;
-      }
+      if(!state.allHolesVisible)message.textContent='Selected hole only. Drag its number to adjust the fairway.';
       let visible=0,outlined=0;
       for(let n=1;n<=state.holeCount;n++){
         const h=state.course.holes[String(n)];
-        if(!h)continue;
+        if(!h||(!state.allHolesVisible&&n!==state.hole))continue;
         const points=(Array.isArray(h.outline)?h.outline:[]).filter(overviewPointOK);
         if(points.length>=3){
           outlined++;
@@ -818,11 +819,34 @@
             iconSize:[30,30],iconAnchor:[15,15]
           }),
           interactive:true,keyboard:true,bubblingMouseEvents:false,
+          draggable:n===state.hole&&state.tool==='MOVE'&&overviewPointOK(h.pins?.TEE)&&overviewPointOK(h.pins?.MID),
           zIndexOffset:n===state.hole?300:80,
-          title:'Select hole '+n
+          title:n===state.hole?'Drag hole '+n+' onto the fairway':'Select hole '+n
         }).addTo(allHoleOverviewLayer);
         marker.bindTooltip('Hole '+n+' · Par '+(h.par??'—')+' · SI '+(h.stroke??'—'),{
           direction:'top',offset:[0,-16]
+        });
+        marker.on('dragend',()=>{
+          if(state.hole!==n||state.course.holes[String(n)]!==h||state.tool!=='MOVE')return;
+          const ll=marker.getLatLng(),p={lat:ll.lat,lng:ll.lng};
+          const tee=h.pins.TEE,mid=h.pins.MID,direct=gpsMeters(tee,mid);
+          const length=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
+          if(!mapPointOK(p)||gpsMeters(tee,p)<10||gpsMeters(mid,p)<10||gpsMeters(tee,p)+gpsMeters(p,mid)>Math.max(direct*2.1,Number.isFinite(length)?length*1.5:0)){
+            marker.setLatLng([anchor.lat,anchor.lng]);status('Guide point is too close to an anchor or too far from the hole.');return;
+          }
+          const controls=[{...tee},p,{...mid}],width=Number(h.outlineWidthM)||currentOutlineWidth();
+          const outline=smoothCorridor(controls,width);
+          if(!outline||outline.length<6){marker.setLatLng([anchor.lat,anchor.lng]);status('Could not generate a valid outline.');return;}
+          h.fairwayGuidePoint={...p};h.outlineControlPoints=controls;h.outlineWidthM=width;h.outline=outline;h.outlineEstimated=true;h.outlineReviewed=false;
+          delete h.osmFairwaySuggestion;
+          $('#verifyCoordinates').checked=false;
+          if(state.course.verification)state.course.verification.coordinatesChecked=false;
+          // Recalculate OSM hazards if this course's features are already available.
+          // User-selected and manual hazards, plus exclusions, remain protected.
+          if(osmGuidedCache?.course===state.course&&Array.isArray(osmGuidedCache.features))assignMappedHazards(osmGuidedCache.features,false,h);
+          loadHoleToUI();
+          $('#osmGuidedStatus').textContent='Hole '+n+' outline reshaped. TEE and MID unchanged. Review green edges and hazards; remap if needed.';
+          status('Fairway curve updated.');
         });
         marker.on('click',()=>{
           if(state.drawingNoGo||state.drawingOutline){
@@ -838,7 +862,7 @@
           }
         });
       }
-      message.textContent=visible+' numbered holes visible, '+outlined+' outlines. Blue = active, green = mapped, amber = incomplete. Small orange dots = MID coordinates. Click any number to select it.';
+      message.textContent=visible+' numbered holes visible, '+outlined+' outlines. Blue = active, green = mapped, amber = incomplete. Small orange dots = MID. Click a number to select; drag the selected number in Move/Select mode to reshape the fairway.';
     }
     function fitMapToEntireCourse(){
       const coords=[];
@@ -1912,8 +1936,7 @@
       if(osmGuideCourse!==state.course){osmGuideCourse=state.course;osmGuidePoints.clear();osmGuideCapture=null;}
       if(osmGuideMarker){map.removeLayer(osmGuideMarker);osmGuideMarker=null;}
       if(osmGuideCapture&&osmGuideCapture.hole!==state.hole)osmGuideCapture=null;
-      const p=osmGuidePoints.get(String(state.hole));
-      if(p)osmGuideMarker=L.circleMarker([p.lat,p.lng],{radius:8,color:'#fff',weight:2,fillColor:'#a855f7',fillOpacity:1,interactive:false}).addTo(map).bindTooltip('Manual fairway guide');
+      const h=state.course.holes[String(state.hole)],p=h?.fairwayGuidePoint||osmGuidePoints.get(String(state.hole));
       $('#osmGuidePoint').textContent=p?'Move Fairway Guide':'Set Fairway Guide (optional)';
     }
     window.ddRefreshFairwayGuide=refreshFairwayGuide;
@@ -1933,7 +1956,7 @@
       $('#osmGuidedStatus').textContent='Click once on the fairway bend for Hole '+state.hole+'.';
     };
     $('#osmClearGuide').onclick=()=>{
-      refreshFairwayGuide();osmGuideCapture=null;osmGuidePoints.delete(String(state.hole));refreshFairwayGuide();
+      refreshFairwayGuide();osmGuideCapture=null;osmGuidePoints.delete(String(state.hole));const h=state.course.holes[String(state.hole)];if(h)delete h.fairwayGuidePoint;refreshFairwayGuide();renderWholeCourseOverview();
       $('#osmGuidedStatus').textContent='Manual fairway guide cleared.';
     };
     async function guidedOSMFeatures(course){
@@ -1978,7 +2001,7 @@
     function hazardHit(p,h){
       const pts=(h.points||[]).filter(mapPointOK);
       if(h.kind==='water_line')return hazardClickDistance(p,pts)<=8;
-      return pts.length>=3&&aiContains(p,pts);
+      return pts.length>=3&&(aiContains(p,pts)||hazardClickDistance(p,pts)<=2);
     }
     function hazardArea(h){
       const p=h.points||[];if(p.length<3)return Infinity;
@@ -1989,7 +2012,7 @@
     function osmHazardKey(id){return String(id||'').replace(/^(?:way|node|relation)[\\/:]?(?:way|node|relation)?[\\/:]?/,'').replace(/^[wnr](?=\\d)/,'');}
     function sameSmartHazard(a,b){return a.kind===b.kind&&(a.id===b.id||(!String(a.id).startsWith('manual-')&&!String(b.id).startsWith('manual-')&&osmHazardKey(a.id)===osmHazardKey(b.id)));}
     async function beginSmartHazard(mode){
-      if(smartHazardBusy||osmGuidedBusy||$('#osmAutoMap').disabled)return;
+      if(smartHazardBusy||osmGuidedBusy||$('#osmAutoMap').disabled){smartMsg().textContent='Mapping is busy. Finish the current operation first.';return;}
       const course=state.course,hole=state.hole;
       if(!course.holes[String(hole)]){smartMsg().textContent='Select a hole first.';return;}
       setTool('MOVE');$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
@@ -2034,7 +2057,7 @@
             const kind=f.tags.golf==='bunker'?'bunker':f.tags.golf==='water_line'?'water_line':'water';
             return {id:String(f.type)+':'+String(f.id),kind,points:osmGeoPoints(f).filter(mapPointOK),source:'OSM smart selection',manual:false};
           }).filter(h=>h.kind==='water_line'?h.points.length>=2:h.points.length>=4&&gpsMeters(h.points[0],h.points.at(-1))<2).filter(h=>hazardHit(p,h)).sort((a,b)=>hazardArea(a)-hazardArea(b));
-          if(!hits.length){smartMsg().textContent='No OSM hazard boundary found at this point. Try another point or use Draw Water Hazard / Draw Bunker.';return;}
+          if(!hits.length){smartMsg().textContent='No OSM hazard boundary found at this point ('+features.length+' map features checked). Try another point or use Draw Water Hazard / Draw Bunker.';return;}
           const h=hits[0];
           hole.hazards=Array.isArray(hole.hazards)?hole.hazards:[];
           if(hole.hazards.some(x=>sameSmartHazard(x,h))){smartMsg().textContent='This hazard is already assigned to the selected hole.';return;}
@@ -2054,7 +2077,7 @@
       const msg=$('#osmGuidedStatus'),button=$('#osmRemapHole');
       if(osmGuidedBusy||$('#osmAutoMap').disabled)return;
       cancelSmartHazard();saveHoleToState();refreshFairwayGuide();osmGuideCapture=null;
-      const course=state.course,n=String(state.hole),h=course.holes[n],tee=h?.pins?.TEE,mid=h?.pins?.MID,manual=osmGuidePoints.get(n);
+      const course=state.course,n=String(state.hole),h=course.holes[n],tee=h?.pins?.TEE,mid=h?.pins?.MID,manual=h?.fairwayGuidePoint||osmGuidePoints.get(n);
       if(!mapPointOK(tee)||!mapPointOK(mid)){msg.textContent='Place TEE and MID first.';return;}
       const direct=gpsMeters(tee,mid),length=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
       if(direct<30||direct>950){msg.textContent='TEE to MID distance is implausible. Check positions.';return;}
