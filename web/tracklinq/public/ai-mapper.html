@@ -1604,7 +1604,7 @@
           path=guide.path;
           h.osmFairwaySuggestion={id:guide.id,reviewed:false};
           perHole.push('H'+hNo+': fairway-guided centreline');
-          if(green){const e=osmGreenEdges(green.points,path);if(e){if(!onlyMissing||!mapPointOK(h.pins.FRONT)||h.greenEdgesEstimated)h.pins.FRONT=e.front;if(!onlyMissing||!mapPointOK(h.pins.BACK)||h.greenEdgesEstimated)h.pins.BACK=e.back;}}
+          if(green){const e=osmGreenEdges(green.points,path);if(e){if(!onlyMissing||!mapPointOK(h.pins.FRONT))h.pins.FRONT=e.front;if(!onlyMissing||!mapPointOK(h.pins.BACK))h.pins.BACK=e.back;}}
         }
         const newControls=simplifyRoute(path,6);
         if(newControls&&(!onlyMissing||!Array.isArray(h.outline)||h.outline.length<6)){
