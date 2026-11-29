@@ -1553,7 +1553,7 @@
         // No green information: cannot safely match multiple nearby courses or a route to an imported hole.
         const match=routes.find(x=>x.score<=125 && !alreadyUsed.has(String(x.f.type)+x.f.id));
         if(!match){perHole.push(`H${hNo}: no confidently matched OSM hole route`);continue;}
-        const path=match.reverse?[...match.points].reverse():match.points;
+        let path=match.reverse?[...match.points].reverse():match.points;
         if(gpsMeters(path[0],path.at(-1))<35||gpsMeters(path[0],path.at(-1))>1250){perHole.push(`H${hNo}: hole route implausible`);continue;}
         alreadyUsed.add(String(match.f.type)+match.f.id);matched++;
         let proposedTee=path[0],teeSource='OSM hole-route start';
@@ -1597,6 +1597,15 @@
           }
           if(suggestedEdge)h.greenEdgesEstimated=true;
         }
+        const length=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
+        const guide=osmFairwayGuide(features,h.pins.TEE,h.pins.MID,hNo,length);
+        // Only refine sparse numbered routes; retain well-defined existing doglegs.
+        if(guide&&path.length<=3&&gpsMeters(path[0],h.pins.TEE)<65){
+          path=guide.path;
+          h.osmFairwaySuggestion={id:guide.id,reviewed:false};
+          perHole.push('H'+hNo+': fairway-guided centreline');
+          if(green){const e=osmGreenEdges(green.points,path);if(e){if(!onlyMissing||!mapPointOK(h.pins.FRONT))h.pins.FRONT=e.front;if(!onlyMissing||!mapPointOK(h.pins.BACK))h.pins.BACK=e.back;}}
+        }
         const newControls=simplifyRoute(path,6);
         if(newControls&&(!onlyMissing||!Array.isArray(h.outline)||h.outline.length<6)){
           h.outlineControlPoints=newControls;
@@ -1623,6 +1632,46 @@
       return {matched,teeN,outlineN,edgesN,midN,disagree,hazardN,notes:perHole};
     }
     // Conservative feature fallback; never replace existing route-mapped geometry.
+    // Estimate a fairway centreline from polygon cross-sections perpendicular
+    // to tee–green axis. Reject ambiguous neighbouring polygons and implausible paths.
+    function osmFairwayGuide(features,tee,mid,number,length){
+      if(!mapPointOK(tee)||!mapPointOK(mid))return null;
+      const mx=111320*Math.cos(mid.lat*Math.PI/180),my=111132;
+      const dx=(mid.lng-tee.lng)*mx,dy=(mid.lat-tee.lat)*my,D=Math.hypot(dx,dy);
+      if(D<65||D>900)return null;
+      const ux=dx/D,uy=dy/D;
+      const xy=p=>{const x=(p.lng-tee.lng)*mx,y=(p.lat-tee.lat)*my;return {s:x*ux+y*uy,t:-x*uy+y*ux};};
+      const back=(s,t)=>({lat:tee.lat+(s*uy+t*ux)/my,lng:tee.lng+(s*ux-t*uy)/mx});
+      const candidates=[];
+      for(const f of features||[]){
+        if(f.tags?.golf!=='fairway')continue;
+        const ref=osmHoleNumber(f.tags.ref);if(ref!==null&&ref!==Number(number))continue;
+        const points=osmGeoPoints(f).filter(mapPointOK);
+        if(points.length<4||gpsMeters(points[0],points.at(-1))>2)continue;
+        const poly=points.map(xy),min=Math.min(...poly.map(p=>p.s)),max=Math.max(...poly.map(p=>p.s));
+        if(max<D*.65||min>D*.48||max-min<D*.32||min< -100||max>D+100)continue;
+        const samples=[];
+        for(let i=1;i<=9;i++){
+          const s=D*i/10, crossings=[];
+          for(let j=1;j<poly.length;j++){const a=poly[j-1],b=poly[j];if((a.s<=s&&b.s>s)||(b.s<=s&&a.s>s))crossings.push(a.t+(b.t-a.t)*(s-a.s)/(b.s-a.s));}
+          crossings.sort((a,b)=>a-b);
+          const intervals=[];
+          for(let j=0;j+1<crossings.length;j+=2){const w=crossings[j+1]-crossings[j],t=(crossings[j+1]+crossings[j])/2;if(w>=5&&w<=110&&Math.abs(t)<Math.min(180,D*.48))intervals.push({t,w});}
+          if(intervals.length===1)samples.push({s,...intervals[0]});
+        }
+        if(samples.length<4)continue;
+        const start=samples[0],end=samples.at(-1);
+        const path=[tee,...samples.map(p=>back(p.s,p.t)),mid];
+        const distance=path.slice(1).reduce((v,p,i)=>v+gpsMeters(p,path[i]),0);
+        if(distance>D*1.65||(Number.isFinite(length)&&length>0&&(distance<length*.65||distance>length*1.25)))continue;
+        if(Math.abs(end.t)>85||Math.abs(start.t)>110)continue;
+        const score=samples.length*15-Math.abs(end.t)*.7-Math.abs(start.t)*.35-(Number.isFinite(length)?Math.abs(distance-length)*.25:0)+(ref===Number(number)?100:0);
+        candidates.push({path,score,id:String(f.id),ref,samples:samples.length});
+      }
+      candidates.sort((a,b)=>b.score-a.score);
+      if(!candidates.length||(candidates[1]&&candidates[0].score-candidates[1].score<18))return null;
+      return candidates[0];
+    }
     function osmFeatureFallback(features){
       const holes=state.course.holes||{}, notes=[];
       const items=kind=>(features||[]).filter(f=>f.tags?.golf===kind).map(f=>{
@@ -1671,9 +1720,11 @@
         }
         if(!mapPointOK(tee))continue;
         if(selected){h.pins.TEE={...tee};used.add(selected.id);teeN++;h.osmTeeSuggestion={source:'OSM feature matching (experimental)',reviewed:false,teeId:selected.f.id};}
-        const path=[tee];
+        let path=[tee];
         if(routeFairway&&gpsMeters(tee,routeFairway.centre)>20&&gpsMeters(routeFairway.centre,mid)>20)path.push(routeFairway.centre);
         path.push(mid);
+        const guide=osmFairwayGuide(features,tee,mid,n,length);
+        if(guide){path=simplifyRoute(guide.path,6)||guide.path;h.osmFairwaySuggestion={id:guide.id,reviewed:false};notes.push('H'+n+': fairway-guided centreline');}
         const edges=osmGreenEdges(g.points,path);
         if(edges){
           for(const [key,p] of [['FRONT',edges.front],['BACK',edges.back]])if(!mapPointOK(h.pins[key])){h.pins[key]={...p};edgesN++;h.greenEdgesEstimated=true;}
