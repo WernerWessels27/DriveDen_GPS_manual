@@ -4513,6 +4513,7 @@ html += `<td>${parIn}</td><td>${parTot}</td><td>–</td><td>–</td></tr>`;
 
     // Boot
     (async function boot(){
+      let bootStage='course index';
       try{
         const apiId=q('apiCourse');
         const isApi=/^[1-9]\d*$/.test(String(apiId || ''));
@@ -4526,13 +4527,17 @@ html += `<td>${parIn}</td><td>${parTot}</td><td>–</td><td>–</td></tr>`;
           const idx=await getIndex();
           meta=await pickCourseFromIndex(idx);
           if(!meta) throw new Error('No courses in index.json');
+          bootStage='course file';
           course=await loadCourseJson(meta.id);
+          bootStage='login validation';
           const ok=await validatePinFlow(meta.id,course);
           if(!ok) return;
         }
 
         state.meta=meta; state.course=course;
+        bootStage='imagery';
         applyCourseImagery(course);
+        bootStage='settings';
         updateSettingsControls();
         $('#courseTitle').textContent=course.course?.name || meta.name || 'Course';
 
@@ -4541,6 +4546,7 @@ html += `<td>${parIn}</td><td>${parTot}</td><td>–</td><td>–</td></tr>`;
         }else{
           // Enhanced offline startup files and club PIN behaviour stay unchanged.
           if(navigator.onLine) cacheGpsStartupForOffline(meta.id).catch(()=>{});
+          bootStage='login controls';
           applyLoginModeUi(meta.id);
           setupClubHiddenExit(meta.id);
         }
@@ -4562,13 +4568,21 @@ html += `<td>${parIn}</td><td>${parTot}</td><td>–</td><td>–</td></tr>`;
           state.followCart = true;
         }
 
+        bootStage='hole rendering';
         renderHole();
+        bootStage='session startup';
         saveGpsResumeState();
         startDeviceHeartbeat();
         try { sessionStorage.removeItem('tl_resume_attempting'); } catch(_) {}
         toast(state.apiMode ? 'API course loaded' : (navigator.onLine ? 'Course loaded (online)' : 'Course loaded (offline cached)'));
       }catch(err){
-        showGpsBootFailure(err);
+        if(navigator.onLine && /^dd-/i.test(q('course')||'')){
+          const detail=String(err?.message||err).slice(0,240);
+          console.error('Enhanced GPS startup:',bootStage,err);
+          alert('Could not load Enhanced course ('+bootStage+'): '+detail+'. Returning to login.');
+          try{sessionStorage.setItem(GPS_OFFLINE_BOOT_FALLBACK_KEY,'1');}catch(_){}
+          window.location.href='/index.html';
+        }else showGpsBootFailure(err);
       }
     })();
 
