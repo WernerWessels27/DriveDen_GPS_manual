@@ -118,7 +118,7 @@
 
     <section class="mapperHighlight" id="osmAutoSection">
       <h3>Auto Map Course — TEE &amp; Smooth Hole Outlines</h3>
-      <div class="muted">After importing an API course, automatically propose tee positions from OpenStreetMap hole routes and create smooth curved outlines. Uses available mapped geometry, not AI image analysis. All points remain suggestions until reviewed.</div>
+      <div class="muted">After importing an API course, automatically propose tee positions from OpenStreetMap hole routes and create smooth curved outlines. Uses available mapped geometry, including experimental polygon matching when numbered routes are missing, not AI image analysis. All points remain suggestions until reviewed.</div>
       <div class="saveRow"><button id="osmAutoMap" type="button" style="background:#38b6ff;color:#03131f">Auto Map Course</button><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmOnlyMissing" checked style="width:auto"> Keep existing TEE/FRONT/BACK/outlines</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input type="checkbox" id="osmPreferMappedMid" checked style="width:auto"> Prefer mapped green centre for MID</label></div>
       <div id="osmAutoMapStatus" class="status" role="status">Import an API course with MID coordinates first. Source: © OpenStreetMap contributors (ODbL).</div>
     </section>
@@ -1622,6 +1622,78 @@
       if(hazardN){$('#verifyCoordinates').checked=false;}
       return {matched,teeN,outlineN,edgesN,midN,disagree,hazardN,notes:perHole};
     }
+    // Conservative feature fallback; never replace existing route-mapped geometry.
+    function osmFeatureFallback(features){
+      const holes=state.course.holes||{}, notes=[];
+      const items=kind=>(features||[]).filter(f=>f.tags?.golf===kind).map(f=>{
+        const points=osmGeoPoints(f).filter(mapPointOK);
+        return {f,points,centre:osmAreaCentre(points),id:String(f.type)+':'+String(f.id)};
+      }).filter(x=>mapPointOK(x.centre));
+      const greens=items('green').filter(x=>x.points.length>=4&&gpsMeters(x.points[0],x.points.at(-1))<2);
+      const tees=items('tee'),fairways=items('fairway').filter(x=>x.points.length>=4&&gpsMeters(x.points[0],x.points.at(-1))<2);
+      const used=new Set();let matched=0,teeN=0,edgesN=0,outlineN=0;
+      const mids=Object.entries(holes).filter(([n,h])=>mapPointOK(h.pins?.MID));
+      const distanceToSegment=(p,a,b)=>{
+        const mx=111320*Math.cos(a.lat*Math.PI/180),my=111132;
+        const x=(p.lng-a.lng)*mx,y=(p.lat-a.lat)*my,dx=(b.lng-a.lng)*mx,dy=(b.lat-a.lat)*my;
+        const t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy||1)));
+        return {distance:Math.hypot(x-t*dx,y-t*dy),t};
+      };
+      // Reserve tee features close to already mapped tees.
+      for(const [,h] of mids)if(mapPointOK(h.pins.TEE))for(const t of tees)if(gpsMeters(t.centre,h.pins.TEE)<25)used.add(t.id);
+      for(const [n,h] of mids){
+        const mid=h.pins.MID;
+        if(mapPointOK(h.pins.TEE)&&mapPointOK(h.pins.FRONT)&&mapPointOK(h.pins.BACK)&&h.outline?.length>=6)continue;
+        const candidates=greens.map(g=>({g,d:gpsMeters(mid,g.centre),contains:aiContains(mid,g.points)}))
+          .filter(x=>x.contains||x.d<35).sort((a,b)=>Number(b.contains)-Number(a.contains)||a.d-b.d);
+        const g=candidates[0]?.g;
+        if(!g||(!candidates[0].contains&&candidates[1]&&candidates[1].d-candidates[0].d<12)){notes.push('H'+n+': no unambiguous green polygon');continue;}
+        if(mids.some(([other,hh])=>other!==n&&gpsMeters(hh.pins.MID,g.centre)+10<gpsMeters(mid,g.centre))){notes.push('H'+n+': green belongs nearer another MID');continue;}
+        const length=Number(h.apiMeters)||(Number(h.apiYards)*.9144);
+        let tee=h.pins.TEE,selected=null,routeFairway=null;
+        if(!mapPointOK(tee)&&Number.isFinite(length)&&length>=60&&length<=850){
+          const previous=holes[String(Number(n)-1)]?.pins?.MID;
+          const ranked=tees.filter(t=>!used.has(t.id)).map(t=>{
+            const dist=gpsMeters(t.centre,mid),err=Math.abs(dist-length);
+            if(dist<length*.65||dist>length*1.15)return null;
+            const f=fairways.map(f=>({f,...distanceToSegment(f.centre,t.centre,mid)}))
+              .filter(x=>x.t>.08&&x.t<.93&&x.distance<65).sort((a,b)=>a.distance-b.distance)[0];
+            const ref=osmHoleNumber(t.f.tags?.ref);
+            if(ref!==null&&ref!==Number(n))return null;
+            const previousDist=mapPointOK(previous)?gpsMeters(previous,t.centre):null;
+            const score=err+(f?f.distance*.55:45)+(previousDist===null?0:Math.min(previousDist,250)*.18)-(ref===Number(n)?65:0);
+            return {t,f,score,err,ref,previousDist};
+          }).filter(Boolean).sort((a,b)=>a.score-b.score);
+          const best=ranked[0];
+          if(best&&(best.ref===Number(n)||(best.f&&best.err<Math.max(30,length*.17)&&(best.previousDist===null||best.previousDist<180)))&&(!ranked[1]||ranked[1].score-best.score>18||gpsMeters(best.t.centre,ranked[1].t.centre)<25)){
+            tee=best.t.centre;selected=best.t;routeFairway=best.f?.f;
+          }else{notes.push('H'+n+': tee ambiguous or missing');}
+        }
+        if(!mapPointOK(tee))continue;
+        if(selected){h.pins.TEE={...tee};used.add(selected.id);teeN++;h.osmTeeSuggestion={source:'OSM feature matching (experimental)',reviewed:false,teeId:selected.f.id};}
+        const path=[tee];
+        if(routeFairway&&gpsMeters(tee,routeFairway.centre)>20&&gpsMeters(routeFairway.centre,mid)>20)path.push(routeFairway.centre);
+        path.push(mid);
+        const edges=osmGreenEdges(g.points,path);
+        if(edges){
+          for(const [key,p] of [['FRONT',edges.front],['BACK',edges.back]])if(!mapPointOK(h.pins[key])){h.pins[key]={...p};edgesN++;h.greenEdgesEstimated=true;}
+        }
+        if(!Array.isArray(h.outline)||h.outline.length<6){
+          const outline=smoothCorridor(path,currentOutlineWidth());
+          if(outline?.length>=6){h.outlineControlPoints=path;h.outlineWidthM=currentOutlineWidth();h.outline=outline;h.outlineEstimated=true;h.outlineReviewed=false;outlineN++;}
+        }
+        matched++;
+        notes.push('H'+n+': feature match; review tee and direction');
+      }
+      if(teeN||edgesN||outlineN){
+        state.course.mappingSources={...(state.course.mappingSources||{}),osm:{attribution:'© OpenStreetMap contributors',licence:'ODbL',reviewRequired:true}};
+        if(!state.course.verification)state.course.verification={};
+        state.course.verification.coordinatesChecked=false;$('#verifyCoordinates').checked=false;
+        loadHoleToUI();
+      }
+      const hazardN=assignMappedHazards(features,true);
+      return {matched,teeN,edgesN,outlineN,hazardN,notes,counts:{routes:(features||[]).filter(f=>f.tags?.golf==='hole').length,greens:greens.length,tees:tees.length,fairways:fairways.length,bunkers:items('bunker').length,water:items('water').length}};
+    }
     async function autoMapCourseFromOSM(){
       saveHoleToState();
       const mids=Object.values(state.course.holes||{}).map(h=>h.pins?.MID).filter(mapPointOK);
@@ -1642,13 +1714,15 @@
       try{
         const response=await fetch('/api/mapper/osm-features',{method:'POST',cache:'no-store',
           headers:{'Content-Type':'application/json','x-mapper-publish-token':mapperPublishSecret},
-          body:JSON.stringify({lat,lng,radius})});
+          body:JSON.stringify({lat,lng,radius,detailed:true})});
         const data=await response.json();
         if(!response.ok||!data.ok){if(response.status===401)mapperPublishSecret='';throw Error(data.error||'Map request failed');}
         const outcome=suggestOSMGeometry(data.features,!!$('#osmOnlyMissing').checked);
+        const fallback=osmFeatureFallback(data.features);
         const preview=outcome.notes.slice(0,7).join(' • ');
         msg.textContent=`OSM matched ${outcome.matched}/${state.holeCount} hole routes. Added ${outcome.teeN} TEE, ${outcome.edgesN} FRONT/BACK, ${outcome.outlineN} curved outlines and mapped ${outcome.hazardN} hole hazards; switched ${outcome.midN} MID positions to mapped green centres (API reference retained). ${outcome.disagree} API MID positions differ from OSM greens. ${preview} ${outcome.notes.length>7?' …':''} All suggestions require satellite review. © OpenStreetMap contributors (ODbL).`;
-        if(!outcome.matched){
+        msg.textContent+=' Feature fallback: '+fallback.matched+' holes reviewed; added '+fallback.teeN+' tees, '+fallback.edgesN+' edges, '+fallback.outlineN+' outlines, '+fallback.hazardN+' hazards. Retrieved features: '+JSON.stringify(fallback.counts)+'. '+fallback.notes.slice(0,18).join(' • ');
+        if(!outcome.matched&&!fallback.matched){
           const routes=(data.features||[]).filter(f=>f.tags?.golf==='hole').length;
           msg.textContent+=routes
             ? ' '+routes+' nearby OSM routes found, but none matched the imported hole numbers and green coordinates. Check the selected course layout.'
