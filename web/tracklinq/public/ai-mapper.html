@@ -3165,7 +3165,7 @@
       function treeDiameter(v){const n=Number(v);return Number.isFinite(n)&&n>0?[5,8,12].reduce((a,b)=>Math.abs(b-n)<Math.abs(a-n)?b:a):8;}
       // Original, offline tree artwork at two crown shapes, cached once per page.
       // A canopy is an independent sprite, never clipped to its forest polygon.
-      const treeSprites=new Map(),treeMarkers=[];
+      const treeSprites=new Map(),treeMarkers=[],grassFringes=[];
       function hash(n){const x=Math.sin(n*127.1+311.7)*43758.5453;return x-Math.floor(x);}
       function sprite(variant){
         if(treeSprites.has(variant))return treeSprites.get(variant);
@@ -3197,12 +3197,16 @@
         return L.icon({iconUrl:sprite(variant),iconSize:[144*scale,164*scale],iconAnchor:[68*scale,65*scale],className:'dd-tree-sprite'});
       }
       function paintTree(point,diameter,overSatellite=false){
-        if(!valid(point)||treeMarkers.length>=1500)return;
+        if(!valid(point)||treeMarkers.length>=2200)return;
         const d=treeDiameter(diameter),variant=hash(point.lat*731+point.lng*911)>.65?1:0;
         const marker=L.marker([point.lat,point.lng],{pane:'ddLandscapeTrees',icon:treeIcon(point,d,variant),interactive:false,keyboard:false,opacity:overSatellite?.85:1}).addTo(graphic);
         treeMarkers.push({marker,point,d,variant});
       }
-      map.on('zoomend',()=>{for(const t of treeMarkers)t.marker.setIcon(treeIcon(t.point,t.d,t.variant));});
+      function fringeWeight(meters,lat){return 2*meters/(40075016.686*Math.max(.01,Math.cos(lat*Math.PI/180))/(256*2**map.getZoom()));}
+      map.on('zoomend',()=>{
+        for(const t of treeMarkers)t.marker.setIcon(treeIcon(t.point,t.d,t.variant));
+        for(const band of grassFringes)band.layer.setStyle({weight:fringeWeight(band.meters,band.lat)});
+      });
       function forestPoints(points){
         if(points.length<3)return [];
         const lat0=points[0].lat,lng0=points[0].lng,mx=111320*Math.max(.01,Math.cos(lat0*Math.PI/180)),my=111132;
@@ -3210,12 +3214,13 @@
         const minX=Math.min(...p.map(v=>v.x)),maxX=Math.max(...p.map(v=>v.x)),minY=Math.min(...p.map(v=>v.y)),maxY=Math.max(...p.map(v=>v.y));
         const inside=(x,y)=>{let q=false;for(let i=0,j=p.length-1;i<p.length;j=i++){const a=p[i],b=p[j];if((a.y>y)!==(b.y>y)&&x<(b.x-a.x)*(y-a.y)/(b.y-a.y)+a.x)q=!q;}return q;};
         const perimeter=p.reduce((sum,v,i)=>sum+Math.hypot(v.x-p[(i+1)%p.length].x,v.y-p[(i+1)%p.length].y),0);
-        const step=Math.max(7.2,Math.sqrt((maxX-minX)*(maxY-minY)/190),perimeter/110);
+        // Closer, staggered planting gives overlapping full crowns in the forest interior.
+        const step=Math.max(4.6,Math.sqrt((maxX-minX)*(maxY-minY)/440),perimeter/190);
         const result=[],bins=new Map(),key=(x,y)=>Math.floor(x/step)+','+Math.floor(y/step);
         function add(x,y,edge=false){
-          if(result.length>=300||(!edge&&!inside(x,y)))return;
+          if(result.length>=700||(!edge&&!inside(x,y)))return;
           const i=Math.floor(x/step),j=Math.floor(y/step);
-          for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(const q of bins.get((i+a)+','+(j+b))||[])if(Math.hypot(x-q.x,y-q.y)<step*.72)return;
+          for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(const q of bins.get((i+a)+','+(j+b))||[])if(Math.hypot(x-q.x,y-q.y)<step*.64)return;
           const seed=x*19.1+y*3.7+lat0*1000,diameter=[5,8,8,12][Math.floor(hash(seed)*4)];
           const v={x,y,point:{lat:lat0+y/my,lng:lng0+x/mx},diameter};
           result.push(v);const k=key(x,y);if(!bins.has(k))bins.set(k,[]);bins.get(k).push(v);
@@ -3226,16 +3231,38 @@
           for(;carry<len;carry+=step)add(a.x+(b.x-a.x)*carry/len,a.y+(b.y-a.y)*carry/len,true);carry-=len;
         }
         for(let y=minY+step*.5,j=0;y<maxY;y+=step,j++)for(let x=minX+step*.5,i=0;x<maxX;x+=step,i++){
-          const n=i*173+j*29;add(x+(hash(n+3)-.5)*step*.48,y+(hash(n+7)-.5)*step*.48);
+          const n=i*173+j*29;add(x+(j%2)*step*.45+(hash(n+3)-.5)*step*.33,y+(hash(n+7)-.5)*step*.33);
         }
         if(!result.length)add(p[0].x,p[0].y,true);
         return result;
+      }
+      // Draw graphic-only collars in real-world metres, independent of zoom.
+      function paintGrassFringe(kind,ll,opts){
+        const lat=ll.reduce((sum,p)=>sum+p[0],0)/ll.length;
+        const band=(meters,color,opacity=1)=>{
+          const layer=L.polygon(ll,{...opts,color,weight:fringeWeight(meters,lat),fill:false,opacity,lineCap:'round',lineJoin:'round'}).addTo(graphic);
+          grassFringes.push({layer,meters,lat});
+        };
+        if(kind==='fairway'){
+          // Wide soft transition: rough -> first cut -> fairway.
+          const outer=[87,120,61],inner=[130,178,77],steps=10;
+          for(let i=0;i<steps;i++){
+            const t=(i+1)/(steps+1),color='rgb('+outer.map((c,j)=>Math.round(c+(inner[j]-c)*t)).join(',')+')';
+            band(5*(1-i/steps),color,.96);
+          }
+        }else if(kind==='green'){
+          // Every green gets a fairway-coloured apron, even without adjacent mapped fairway.
+          band(3.6,'#739b49');
+          band(3.1,palette.fairway);
+          band(.9,'#91bc58');
+        }
       }
       function paint(kind,points,line=false){
         if(!palette[kind]||points.length<(line?2:3))return;
         const ll=smoothPoints(points,!line).map(p=>[p.lat,p.lng]);if(ll.length<(line?2:3))return;
         const baseKind=kind==='trees'?'rough':kind;
         const opts={pane:'ddLandscape',renderer,interactive:false,stroke:true,lineCap:'round',lineJoin:'round',smoothFactor:.1,color:kind==='water'?'#28728b':kind==='bunker'?'#ac9469':kind==='path'?'#d0c7b3':palette[baseKind],weight:line?(kind==='path'?4:3):kind==='water'||kind==='bunker'?2.5:1.3,fillColor:palette[baseKind],fillOpacity:1,opacity:1};
+        if(!line&&(kind==='fairway'||kind==='green'))paintGrassFringe(kind,ll,opts);
         if(line&&kind==='path')L.polyline(ll,{...opts,color:'#777969',weight:6}).addTo(graphic);
         if(!line&&(kind==='water'||kind==='bunker'))L.polygon(ll,{...opts,color:kind==='water'?'#274e48':'#766b41',weight:4.5,fill:false,opacity:.65}).addTo(graphic);
         const layer=(line?L.polyline(ll,opts):L.polygon(ll,opts)).addTo(graphic);
@@ -3248,7 +3275,7 @@
         for(const v of items)if(v.kind==='trees')for(const t of forestPoints(smoothPoints(v.p)))paintTree(t.point,t.diameter);
       }
       function render(){
-        graphic.clearLayers();treeMarkers.length=0;
+        graphic.clearLayers();treeMarkers.length=0;grassFringes.length=0;
         if(graphicMode){
           const rows=Object.entries(state.course.holes||{}).filter(([n])=>state.allHolesVisible||+n===state.hole);
           const items=[];const seen=new Set();
