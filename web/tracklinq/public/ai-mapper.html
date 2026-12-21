@@ -260,8 +260,10 @@
 <details class="dd-section" id="landscapeTools" open><summary>Landscape &amp; Graphic View</summary>
   <div class="row"><button id="landSatellite" type="button" aria-pressed="true">Satellite</button><button id="landGraphic" type="button" aria-pressed="false">Graphic Preview</button></div>
   <div class="saveRow"><button id="landImportOSM" type="button">Import OSM Landscape</button></div>
-  <label class="muted">Feature type<select id="landKind" style="width:100%"><option value="fairway">Fairway</option><option value="green">Putting green</option><option value="tee">Tee box</option><option value="bunker">Bunker</option><option value="water">Water</option><option value="trees">Trees / woodland</option><option value="path">Cart path</option><option value="rough">Rough</option></select></label>
+  <label class="muted">Feature type<select id="landKind" style="width:100%"><option value="fairway">Fairway</option><option value="green">Putting green</option><option value="tee">Tee box</option><option value="bunker">Bunker</option><option value="water">Water</option><option value="trees">Forest / tree cluster</option><option value="path">Cart path</option><option value="rough">Rough</option></select></label>
   <div class="row" style="margin-top:6px"><button id="landSmart" type="button" aria-pressed="false">Smart Polygon</button><button id="landDraw" type="button" aria-pressed="false">Draw Polygon</button></div>
+  <div class="row" style="margin-top:6px"><button id="landSingleTree" type="button" aria-pressed="false">Single Tree</button><label class="muted">Canopy diameter (m)<input id="landTreeDiameter" type="number" min="3" max="24" step="1" value="8"></label></div>
+  <div class="muted">For individual trees, click Single Tree, then click each tree centre. For forest areas select Forest / tree cluster and draw a polygon.</div>
   <label class="muted" style="display:flex;align-items:center;gap:5px;margin-top:8px">Tolerance <input id="landTolerance" type="range" min="5" max="85" value="28" style="flex:1;padding:0"><span id="landToleranceValue">28</span></label>
   <label id="landAuthorizedRow" class="muted" style="display:flex;align-items:flex-start;gap:6px;margin-top:8px"><input id="landAuthorized" type="checkbox" style="width:auto;flex:none">I have rights to extract and store features from the selected imagery (standard map tile access alone is not permission). Not required for existing mapped/OSM data.</label>
   <div class="saveRow"><button id="landUndo" type="button" disabled>Undo Point</button><button id="landFinish" type="button" disabled>Finish Drawing</button><button id="landAccept" type="button" disabled>Keep Polygon</button><button id="landCancel" type="button">Cancel</button></div>
@@ -3081,15 +3083,15 @@
 
     // Landscape module (no GPU, no AI). See graphic and polygon controls above.
     (()=> {
-      const palette={rough:'#527541',fairway:'#83b95d',trees:'#315a36',path:'#c0baa7',tee:'#a0ca76',green:'#b0d786',water:'#4d9ab0',bunker:'#eadbb8'};
-      const order=['rough','fairway','trees','path','tee','green','water','bunker'];
-      const names={fairway:'Fairway',green:'Putting green',tee:'Tee box',bunker:'Bunker',water:'Water',trees:'Trees / woodland',path:'Cart path',rough:'Rough'};
+      const palette={rough:'#527541',fairway:'#83b95d',trees:'#315a36',tree:'#315a36',path:'#c0baa7',tee:'#a0ca76',green:'#b0d786',water:'#4d9ab0',bunker:'#eadbb8'};
+      const order=['rough','fairway','trees','tree','path','tee','green','water','bunker'];
+      const names={fairway:'Fairway',green:'Putting green',tee:'Tee box',bunker:'Bunker',water:'Water',trees:'Forest / tree cluster',tree:'Single tree',path:'Cart path',rough:'Rough'};
       const msg=t=>$('#landStatus').textContent=t;
       const pane=map.createPane('ddLandscape');pane.style.zIndex=380;pane.style.pointerEvents='none';
       const candidatePane=map.createPane('ddLandscapeCandidate');candidatePane.style.zIndex=420;candidatePane.style.pointerEvents='none';
       const renderer=L.svg({pane:'ddLandscape',padding:0.5}),candidateRenderer=L.svg({pane:'ddLandscapeCandidate'});
       const graphic=L.layerGroup().addTo(map),preview=L.layerGroup().addTo(map);
-      let mode=null, pending=null, draft=[], graphicMode=false, busy=false, epoch=0, sourceStamp=null, featureCourse=null, featureHole=null, drawingOnGraphic=false, replaceFeature=null;
+      let mode=null, pending=null, draft=[], graphicMode=false, busy=false, epoch=0, sourceStamp=null, featureCourse=null, featureHole=null, drawingOnGraphic=false, replaceFeature=null,lastPlacedTree=null;
       const valid=p=>p&&Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180;
       const clean=points=>(Array.isArray(points)?points:[]).filter(valid);
       const selected=()=>state.course.holes[String(state.hole)];
@@ -3098,10 +3100,10 @@
         pending=null;draft=[];preview.clearLayers();$('#landAccept').disabled=true;$('#landFinish').disabled=true;$('#landUndo').disabled=true;
       }
       function cancel(){
-        epoch++;mode=null;busy=false;sourceStamp=null;featureCourse=null;featureHole=null;drawingOnGraphic=false;replaceFeature=null;resetPending();
+        epoch++;mode=null;busy=false;sourceStamp=null;featureCourse=null;featureHole=null;drawingOnGraphic=false;replaceFeature=null;lastPlacedTree=null;resetPending();
         map.getContainer().classList.remove('dd-land-edit');
         $('#landAuthorizedRow').classList.remove('dd-required');
-        $('#landSmart').setAttribute('aria-pressed','false');$('#landDraw').setAttribute('aria-pressed','false');
+        $('#landSmart').setAttribute('aria-pressed','false');$('#landDraw').setAttribute('aria-pressed','false');$('#landSingleTree').setAttribute('aria-pressed','false');
       }
       window.ddLandscapeCancel=cancel;
       window.ddLandscapeReset=()=>{cancel();$('#landAuthorized').checked=false;showGraphic(false);};
@@ -3112,17 +3114,46 @@
       }
       // Fills are drawn in a dedicated SVG pane, so zoom/pan retains geography.
       function patterned(layer,kind){
-        if(!['fairway','green'].includes(kind))return;
+        if(!['fairway','green','trees'].includes(kind))return;
         const path=layer.getElement(),svg=path?.ownerSVGElement;if(!svg)return;
         let defs=svg.querySelector('defs[data-dd-land]');
         const make=(tag,attrs)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));return e;};
         if(!defs){defs=make('defs',{'data-dd-land':'1'});svg.prepend(defs);}
         const id='dd-land-pattern-'+kind;
         if(!defs.querySelector('#'+id)){
-          const p=make('pattern',{id,width:18,height:18,patternUnits:'userSpaceOnUse',patternTransform:'rotate(27)'});
-          p.append(make('rect',{width:18,height:18,fill:palette[kind]}),make('rect',{width:9,height:18,fill:kind==='fairway'?'#91c56b':'#badd95'}));defs.append(p);
+          const forest=kind==='trees';
+          const p=make('pattern',{id,width:forest?48:18,height:forest?42:18,patternUnits:'userSpaceOnUse',patternTransform:forest?'rotate(11)':'rotate(27)'});
+          if(forest){
+            p.append(make('rect',{width:48,height:42,fill:'#28472e'}));
+            // Overhead illustrated tree crowns: shadow, irregular layered foliage, highlights.
+            for(const [x,y,r] of [[9,11,9],[31,12,10],[20,32,10],[44,35,8]]){
+              p.append(make('circle',{cx:x+2,cy:y+3,r:r+1,fill:'#172f23','fill-opacity':.72}));
+              p.append(make('circle',{cx:x,cy:y,r,fill:'#294b30',stroke:'#203b29','stroke-width':.8}));
+              p.append(make('circle',{cx:x-2,cy:y-1,r:r*.79,fill:'#4a783f'}));
+              p.append(make('circle',{cx:x+2,cy:y+1,r:r*.58,fill:'#386235'}));
+              p.append(make('circle',{cx:x-3,cy:y-3,r:r*.46,fill:'#7da45b'}));
+              p.append(make('circle',{cx:x-4,cy:y-4,r:r*.18,fill:'#a3bc74','fill-opacity':.65}));
+            }
+          }else p.append(make('rect',{width:18,height:18,fill:palette[kind]}),make('rect',{width:9,height:18,fill:kind==='fairway'?'#91c56b':'#badd95'}));
+          defs.append(p);
         }
         path.setAttribute('fill','url(#'+id+')');
+      }
+      function treeDiameter(v){const n=Number(v);return Number.isFinite(n)?Math.min(24,Math.max(3,n)):8;}
+      // Each individually plotted tree is geographically sized; crown shading uses
+      // several smaller circles rather than a generic map pin.
+      function paintTree(point,diameter,overSatellite=false){
+        if(!valid(point))return;
+        const r=treeDiameter(diameter)/2;
+        const offset=(east,north)=>[point.lat+north/111132,point.lng+east/(111320*Math.max(.01,Math.cos(point.lat*Math.PI/180)))];
+        const circle=(east,north,rad,fill,stroke,opacity=1)=>L.circle(offset(east*r,north*r),{pane:'ddLandscape',renderer,interactive:false,radius:r*rad,color:stroke||fill,weight:stroke?1.2:0,fillColor:fill,fillOpacity:opacity,opacity}).addTo(graphic);
+        // Dark shadow, outer crown and overlapping sunlit foliage.
+        circle(.28,-.25,1.02,'#13291c',null,.6);
+        circle(0,0,1,'#315434','#203b29',overSatellite?.82:1);
+        circle(-.22,.16,.75,'#527d43',null,.98);
+        circle(.23,-.12,.66,'#3c6537',null,.98);
+        circle(-.29,.31,.46,'#83a95e',null,.98);
+        circle(-.43,.42,.16,'#b2ca81',null,.85);
       }
       function paint(kind,points,line=false){
         if(!palette[kind]||points.length<(line?2:3))return;
@@ -3135,27 +3166,27 @@
         if(graphicMode){
           const rows=Object.entries(state.course.holes||{}).filter(([n])=>state.allHolesVisible||+n===state.hole);
           const items=[];const seen=new Set();
-          const add=(kind,points,line,id)=>{const p=clean(points);if(!palette[kind]||p.length<(line?2:3))return;const key=id||kind+':'+JSON.stringify(p);if(seen.has(key))return;seen.add(key);items.push({kind,p,line});};
+          const add=(kind,points,line,id,diameter)=>{const p=clean(points);if(!palette[kind]||p.length<(kind==='tree'?1:line?2:3))return;const key=id||kind+':'+JSON.stringify(p);if(seen.has(key))return;seen.add(key);items.push({kind,p,line,diameter});};
           for(const [n,h] of rows){
             // Existing hole outlines are approximate playing corridors, not fairway boundaries.
             add('rough',h.outline,false,'corridor-'+n);
             for(const v of h.hazards||[])add(v.kind==='bunker'?'bunker':'water',v.points,v.kind==='water_line',v.id?'hazard-'+v.id:null);
-            for(const v of features(h))add(v.kind,v.points,false,v.id);
+            for(const v of features(h))add(v.kind,v.points,false,v.id,v.diameterM);
           }
-          for(const k of order)for(const v of items.filter(x=>x.kind===k))paint(k,v.p,v.line);
+          for(const k of order)for(const v of items.filter(x=>x.kind===k)){if(k==='tree')paintTree(v.p[0],v.diameter);else paint(k,v.p,v.line);}
           msg(items.length?'Graphic preview: '+items.length+' mapped shapes. Empty areas are unclassified; corridors shown as rough.':'No landscape geometry yet. Import OSM or create polygons.');
         }else{
-          for(const v of features(selected())){const points=clean(v.points);if(points.length<3||!palette[v.kind])continue;L.polygon(points.map(p=>[p.lat,p.lng]),{pane:'ddLandscape',renderer,interactive:false,color:palette[v.kind],weight:2,fillColor:palette[v.kind],fillOpacity:.23}).addTo(graphic);}
+          for(const v of features(selected())){const points=clean(v.points);if(v.kind==='tree'){paintTree(points[0],v.diameterM,true);continue;}if(points.length<3||!palette[v.kind])continue;L.polygon(points.map(p=>[p.lat,p.lng]),{pane:'ddLandscape',renderer,interactive:false,color:palette[v.kind],weight:2,fillColor:palette[v.kind],fillOpacity:.23}).addTo(graphic);}
         }
         const list=$('#landscapeFeatureList');list.replaceChildren();
         const h=selected(),a=features(h);
-        if(!a.length)list.textContent='No additional landscape polygons for this hole.';
+        if(!a.length)list.textContent='No additional landscape features for this hole.';
         for(const v of a){
           const row=document.createElement('div');row.style.cssText='display:flex;gap:4px;align-items:center;margin:4px 0';
-          const label=document.createElement('span');label.style.flex='1';label.textContent=(names[v.kind]||v.kind)+' · '+(v.source==='osm'?'OSM':'manual / smart');
-          const locate=document.createElement('button');locate.textContent='View';locate.type='button';locate.onclick=()=>{const p=clean(v.points);if(p.length>2)map.fitBounds(p.map(x=>[x.lat,x.lng]),{padding:[35,35],maxZoom:19});};
-          const redraw=document.createElement('button');redraw.textContent='Redraw';redraw.type='button';redraw.onclick=()=>{if(!confirm('Draw a replacement for this landscape polygon? Original stays until you keep the replacement.'))return;$('#landKind').value=v.kind;arm('draw',v);};
-          const remove=document.createElement('button');remove.textContent='Remove';remove.type='button';remove.onclick=()=>{if(!confirm('Remove this landscape polygon only?'))return;h.landscape=features(h).filter(x=>x!==v);render();};
+          const label=document.createElement('span');label.style.flex='1';label.textContent=(names[v.kind]||v.kind)+(v.kind==='tree'?' · '+treeDiameter(v.diameterM)+' m':'')+' · '+(v.source==='osm'?'OSM':'manual / smart');
+          const locate=document.createElement('button');locate.textContent='View';locate.type='button';locate.onclick=()=>{const p=clean(v.points);if(v.kind==='tree'&&p.length)map.setView([p[0].lat,p[0].lng],Math.max(map.getZoom(),19));else if(p.length>2)map.fitBounds(p.map(x=>[x.lat,x.lng]),{padding:[35,35],maxZoom:19});};
+          const redraw=document.createElement('button');redraw.textContent=v.kind==='tree'?'Move / resize':'Redraw';redraw.type='button';redraw.onclick=()=>{if(v.kind==='tree'){$('#landTreeDiameter').value=treeDiameter(v.diameterM);arm('tree',v);return;}if(!confirm('Draw a replacement for this landscape polygon? Original stays until you keep the replacement.'))return;$('#landKind').value=v.kind;arm('draw',v);};
+          const remove=document.createElement('button');remove.textContent='Remove';remove.type='button';remove.onclick=()=>{if(!confirm('Remove this landscape feature only?'))return;h.landscape=features(h).filter(x=>x!==v);render();};
           row.append(label,locate,redraw,remove);list.append(row);
         }
       }
@@ -3168,9 +3199,9 @@
         // vector preview can use independently obtained geometry; satellite tracing
         // and pixel analysis require appropriate imagery rights.
         const permitted=$('#landAuthorized').checked;
-        if(next==='draw'&&!graphicMode&&!permitted){
+        if((next==='draw'||next==='tree')&&!graphicMode&&!permitted){
           $('#landAuthorizedRow').classList.add('dd-required');
-          msg('Draw is not active: confirm imagery extraction rights above, or switch to Graphic Preview to draw from independently mapped data.');
+          msg('Placement is not active: confirm imagery extraction rights above, or switch to Graphic Preview to place independently mapped data.');
           $('#landAuthorized').focus();return;
         }
         if(next==='smart'&&graphicMode&&permitted)showGraphic(false);
@@ -3183,8 +3214,8 @@
           if(seq!==epoch||state.course!==course||state.hole!==hole||state.tool!=='MOVE')return;
           mode=next;sourceStamp=baseLayer;featureCourse=course;featureHole=hole;drawingOnGraphic=graphicMode;replaceFeature=replacing;
           map.getContainer().classList.add('dd-land-edit');
-          $('#landSmart').setAttribute('aria-pressed',String(next==='smart'));$('#landDraw').setAttribute('aria-pressed',String(next==='draw'));
-          msg(next==='smart'?(permitted?'Smart Polygon active — click inside the feature.':'Smart Polygon active (OSM lookup only) — click inside a mapped feature. Pixel detection requires authorized imagery.'):'Draw Polygon active — click the first boundary point on the map.');
+          $('#landSmart').setAttribute('aria-pressed',String(next==='smart'));$('#landDraw').setAttribute('aria-pressed',String(next==='draw'));$('#landSingleTree').setAttribute('aria-pressed',String(next==='tree'));
+          msg(next==='tree'?(replacing?'Click the new tree center to move / resize it.':'Single Tree active — click each tree centre. Change the canopy diameter as needed. Cancel to stop.'):next==='smart'?(permitted?'Smart Polygon active — click inside the feature.':'Smart Polygon active (OSM lookup only) — click inside a mapped feature. Pixel detection requires authorized imagery.'):'Draw Polygon active — click the first boundary point on the map.');
         },0);
       }
       function drawVertices(){
@@ -3274,6 +3305,17 @@
         if(!mode)return false;
         if(!isSameSource()||featureCourse!==state.course||featureHole!==state.hole){cancel();$('#landAuthorized').checked=false;msg('View or imagery changed. Re-select a landscape tool.');return true;}
         if(busy||mode==='review')return true;
+        if(mode==='tree'){
+          if(!drawingOnGraphic&&!$('#landAuthorized').checked){cancel();msg('Imagery extraction authorization is required for satellite tree placement.');return true;}
+          const h=selected(),point={lat:e.latlng.lat,lng:e.latlng.lng};if(!h||!valid(point))return true;
+          const diameter=treeDiameter($('#landTreeDiameter').value);
+          const replacing=replaceFeature;
+          const tree={id:replacing?.id||'land-tree-'+Date.now()+'-'+Math.random().toString(36).slice(2,8),kind:'tree',points:[point],diameterM:diameter,source:'drawn',...(!drawingOnGraphic?{imagery:currentImagery?.type||'unknown'}:{})};
+          h.landscape=[...features(h).filter(v=>v!==replacing),tree];lastPlacedTree={h,tree,previous:replacing};
+          replaceFeature=null;render();$('#landUndo').disabled=false;
+          if(replacing){msg('Tree moved / resized. Click another centre to add a tree, or Cancel.');}else msg('Tree placed ('+diameter+' m canopy). Click the next tree or Cancel to stop.');
+          return true;
+        }
         if(mode==='draw'){
           if(!drawingOnGraphic&&!$('#landAuthorized').checked){cancel();msg('Imagery extraction authorization is required for satellite drawing.');return true;}
           draft.push({lat:e.latlng.lat,lng:e.latlng.lng});drawVertices();return true;
@@ -3298,13 +3340,13 @@
       };
       // Re-run is explicit: change tolerance then click the same feature again.
       $('#landTolerance').oninput=()=>$('#landToleranceValue').textContent=$('#landTolerance').value;
-      $('#landKind').onchange=()=>{epoch++;busy=false;replaceFeature=null;if(mode==='review')mode='draw';resetPending();msg(mode?'Feature type selected. Click the map.':'Feature type selected. Choose Smart Polygon or Draw Polygon.');};
+      $('#landKind').onchange=()=>{if(mode==='tree')cancel();epoch++;busy=false;replaceFeature=null;if(mode==='review')mode='draw';resetPending();msg(mode?'Feature type selected. Click the map.':'Feature type selected. Choose Smart Polygon or Draw Polygon.');};
       $('#landAuthorized').onchange=()=>{cancel();msg($('#landAuthorized').checked?'Imagery authorization confirmed for this source. Choose Smart Polygon or Draw Polygon.':'Pixel detection disabled. OSM lookup and independent graphic drawing are available.');};
       $('#landSatellite').onclick=()=>showGraphic(false);
       $('#landGraphic').onclick=()=>showGraphic(true);
-      $('#landSmart').onclick=()=>arm('smart');$('#landDraw').onclick=()=>arm('draw');
+      $('#landSmart').onclick=()=>arm('smart');$('#landDraw').onclick=()=>arm('draw');$('#landSingleTree').onclick=()=>arm('tree');
       $('#landCancel').onclick=()=>{cancel();msg('Landscape selection cancelled.');};
-      $('#landUndo').onclick=()=>{if(mode==='draw'){draft.pop();drawVertices();}};
+      $('#landUndo').onclick=()=>{if(mode==='draw'){draft.pop();drawVertices();}else if(mode==='tree'&&lastPlacedTree){const {h,tree,previous}=lastPlacedTree;h.landscape=features(h).filter(v=>v!==tree);if(previous)h.landscape.push(previous);lastPlacedTree=null;$('#landUndo').disabled=true;render();msg('Last tree placement undone. Click again to place a tree.');}};
       $('#landFinish').onclick=()=>{if(mode==='draw'&&draft.length>=3){const a=draft;let area=0;for(let i=0;i<a.length;i++){const p=a[i],q=a[(i+1)%a.length];area+=(p.lng-a[0].lng)*(q.lat-a[0].lat)-(q.lng-a[0].lng)*(p.lat-a[0].lat);}if(Math.abs(area)<1e-12){msg('Draw a non-zero area with at least three distinct points.');return;}propose([...draft],'drawn');$('#landFinish').disabled=true;$('#landUndo').disabled=true;mode='review';}};
       $('#landAccept').onclick=()=>{
         if(!pending||!selected()||featureCourse!==state.course||featureHole!==state.hole||!isSameSource()||((pending.source==='pixel'||pending.source==='drawn'&&!drawingOnGraphic)&&!$('#landAuthorized').checked)){cancel();msg('Selection expired. Select the feature again.');return;}
