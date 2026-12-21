@@ -109,6 +109,10 @@
     #map.dd-graphic .leaflet-tile-pane{visibility:hidden}
     #map.dd-graphic .leaflet-overlay-pane{visibility:hidden}
     #map.dd-graphic .leaflet-marker-pane{visibility:visible}
+    #map.dd-land-edit .leaflet-marker-pane,#map.dd-land-edit .leaflet-marker-pane *,#map.dd-land-edit .leaflet-overlay-pane,#map.dd-land-edit .leaflet-overlay-pane *{pointer-events:none!important}
+    #landStatus{font-weight:700;color:#075985;background:#e0f2fe;border:1px solid #bae6fd;border-radius:8px;padding:8px}
+    #landAuthorizedRow{border:1px solid #dbe5d9;border-radius:8px;padding:6px}
+    #landAuthorizedRow.dd-required{border:2px solid #b45309;background:#fffbeb}
   </style>
 </head>
 <body>
@@ -259,8 +263,8 @@
   <label class="muted">Feature type<select id="landKind" style="width:100%"><option value="fairway">Fairway</option><option value="green">Putting green</option><option value="tee">Tee box</option><option value="bunker">Bunker</option><option value="water">Water</option><option value="trees">Trees / woodland</option><option value="path">Cart path</option><option value="rough">Rough</option></select></label>
   <div class="row" style="margin-top:6px"><button id="landSmart" type="button" aria-pressed="false">Smart Polygon</button><button id="landDraw" type="button" aria-pressed="false">Draw Polygon</button></div>
   <label class="muted" style="display:flex;align-items:center;gap:5px;margin-top:8px">Tolerance <input id="landTolerance" type="range" min="5" max="85" value="28" style="flex:1;padding:0"><span id="landToleranceValue">28</span></label>
-  <label class="muted" style="display:flex;align-items:flex-start;gap:6px;margin-top:8px"><input id="landAuthorized" type="checkbox" style="width:auto;flex:none">I have rights to extract and store features from the selected imagery (standard map tile access alone is not permission). Not required for existing mapped/OSM data.</label>
-  <div class="saveRow"><button id="landFinish" type="button" disabled>Finish Drawing</button><button id="landAccept" type="button" disabled>Keep Polygon</button><button id="landCancel" type="button">Cancel</button></div>
+  <label id="landAuthorizedRow" class="muted" style="display:flex;align-items:flex-start;gap:6px;margin-top:8px"><input id="landAuthorized" type="checkbox" style="width:auto;flex:none">I have rights to extract and store features from the selected imagery (standard map tile access alone is not permission). Not required for existing mapped/OSM data.</label>
+  <div class="saveRow"><button id="landUndo" type="button" disabled>Undo Point</button><button id="landFinish" type="button" disabled>Finish Drawing</button><button id="landAccept" type="button" disabled>Keep Polygon</button><button id="landCancel" type="button">Cancel</button></div>
   <div id="landStatus" class="status" role="status">Preview existing mapped areas or import OSM polygons. Select a feature type, then click inside it.</div>
   <details class="dd-subdetails"><summary>Landscape features — selected hole</summary><div id="landscapeFeatureList" class="muted"></div></details>
   <div class="muted">Landscape polygons are saved with the course JSON. They are visual-only; existing playing distances and hazards remain unchanged. OpenStreetMap data: © OpenStreetMap contributors (<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">ODbL</a>).</div>
@@ -3085,16 +3089,18 @@
       const candidatePane=map.createPane('ddLandscapeCandidate');candidatePane.style.zIndex=420;candidatePane.style.pointerEvents='none';
       const renderer=L.svg({pane:'ddLandscape',padding:0.5}),candidateRenderer=L.svg({pane:'ddLandscapeCandidate'});
       const graphic=L.layerGroup().addTo(map),preview=L.layerGroup().addTo(map);
-      let mode=null, pending=null, draft=[], graphicMode=false, busy=false, epoch=0, sourceStamp=null, featureCourse=null, featureHole=null;
+      let mode=null, pending=null, draft=[], graphicMode=false, busy=false, epoch=0, sourceStamp=null, featureCourse=null, featureHole=null, drawingOnGraphic=false, replaceFeature=null;
       const valid=p=>p&&Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180;
       const clean=points=>(Array.isArray(points)?points:[]).filter(valid);
       const selected=()=>state.course.holes[String(state.hole)];
       function features(h){return Array.isArray(h?.landscape)?h.landscape:[]}
       function resetPending(){
-        pending=null;draft=[];preview.clearLayers();$('#landAccept').disabled=true;$('#landFinish').disabled=true;
+        pending=null;draft=[];preview.clearLayers();$('#landAccept').disabled=true;$('#landFinish').disabled=true;$('#landUndo').disabled=true;
       }
       function cancel(){
-        epoch++;mode=null;busy=false;sourceStamp=null;featureCourse=null;featureHole=null;resetPending();
+        epoch++;mode=null;busy=false;sourceStamp=null;featureCourse=null;featureHole=null;drawingOnGraphic=false;replaceFeature=null;resetPending();
+        map.getContainer().classList.remove('dd-land-edit');
+        $('#landAuthorizedRow').classList.remove('dd-required');
         $('#landSmart').setAttribute('aria-pressed','false');$('#landDraw').setAttribute('aria-pressed','false');
       }
       window.ddLandscapeCancel=cancel;
@@ -3148,28 +3154,67 @@
           const row=document.createElement('div');row.style.cssText='display:flex;gap:4px;align-items:center;margin:4px 0';
           const label=document.createElement('span');label.style.flex='1';label.textContent=(names[v.kind]||v.kind)+' · '+(v.source==='osm'?'OSM':'manual / smart');
           const locate=document.createElement('button');locate.textContent='View';locate.type='button';locate.onclick=()=>{const p=clean(v.points);if(p.length>2)map.fitBounds(p.map(x=>[x.lat,x.lng]),{padding:[35,35],maxZoom:19});};
+          const redraw=document.createElement('button');redraw.textContent='Redraw';redraw.type='button';redraw.onclick=()=>{if(!confirm('Draw a replacement for this landscape polygon? Original stays until you keep the replacement.'))return;$('#landKind').value=v.kind;arm('draw',v);};
           const remove=document.createElement('button');remove.textContent='Remove';remove.type='button';remove.onclick=()=>{if(!confirm('Remove this landscape polygon only?'))return;h.landscape=features(h).filter(x=>x!==v);render();};
-          row.append(label,locate,remove);list.append(row);
+          row.append(label,locate,redraw,remove);list.append(row);
         }
       }
       window.ddLandscapeRefresh=()=>{if(featureCourse&&(featureCourse!==state.course||featureHole!==state.hole))cancel();render();};
       // Base map changes invalidate prior image authorization and in-flight detection.
       const isSameSource=()=>sourceStamp===baseLayer;
-      function arm(next){
+      function arm(next,replacing=null){
         if(!selected()){msg('Open a mapped course and select a hole first.');return;}
-        if(!$('#landAuthorized').checked){msg('Confirm that your current imagery allows feature extraction before tracing it. OSM import does not need this check.');return;}
-        if(graphicMode)showGraphic(false);
-        setTool('MOVE');$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
-        mode=next;sourceStamp=baseLayer;featureCourse=state.course;featureHole=state.hole;
-        $('#landSmart').setAttribute('aria-pressed',String(next==='smart'));$('#landDraw').setAttribute('aria-pressed',String(next==='draw'));
-        msg(next==='smart'?'Click inside the feature, check the proposed outline, then Keep Polygon.':'Click around the boundary, then Finish Drawing.');
+        // Smart lookup can use OSM polygons without imagery rights. Drawing on the
+        // vector preview can use independently obtained geometry; satellite tracing
+        // and pixel analysis require appropriate imagery rights.
+        const permitted=$('#landAuthorized').checked;
+        if(next==='draw'&&!graphicMode&&!permitted){
+          $('#landAuthorizedRow').classList.add('dd-required');
+          msg('Draw is not active: confirm imagery extraction rights above, or switch to Graphic Preview to draw from independently mapped data.');
+          $('#landAuthorized').focus();return;
+        }
+        if(next==='smart'&&graphicMode&&permitted)showGraphic(false);
+        const course=state.course,hole=state.hole;
+        setTool('MOVE');osmGuideCapture=null;
+        $$('#tools .tool').forEach(t=>t.classList.toggle('active',t.dataset.tool==='MOVE'));
+        // MOVE triggers a deferred redraw; arm after that completes.
+        const seq=epoch;
+        setTimeout(()=>{
+          if(seq!==epoch||state.course!==course||state.hole!==hole||state.tool!=='MOVE')return;
+          mode=next;sourceStamp=baseLayer;featureCourse=course;featureHole=hole;drawingOnGraphic=graphicMode;replaceFeature=replacing;
+          map.getContainer().classList.add('dd-land-edit');
+          $('#landSmart').setAttribute('aria-pressed',String(next==='smart'));$('#landDraw').setAttribute('aria-pressed',String(next==='draw'));
+          msg(next==='smart'?(permitted?'Smart Polygon active — click inside the feature.':'Smart Polygon active (OSM lookup only) — click inside a mapped feature. Pixel detection requires authorized imagery.'):'Draw Polygon active — click the first boundary point on the map.');
+        },0);
+      }
+      function drawVertices(){
+        preview.clearLayers();
+        const points=draft.map(p=>[p.lat,p.lng]);
+        if(points.length>=2)L.polyline(points,{pane:'ddLandscapeCandidate',renderer:candidateRenderer,interactive:false,color:'#05baff',weight:3,dashArray:'5,3'}).addTo(preview);
+        for(const p of points)L.circleMarker(p,{pane:'ddLandscapeCandidate',renderer:candidateRenderer,interactive:false,radius:5,color:'#fff',weight:2,fillColor:'#0284c7',fillOpacity:1}).addTo(preview);
+        $('#landFinish').disabled=draft.length<3;$('#landUndo').disabled=!draft.length;
+        msg(draft.length+' boundary point'+(draft.length===1?'':'s')+' plotted. '+(draft.length>=3?'Click Finish Drawing or add more points.':'Click another point (minimum 3).'));
+      }
+      async function osmCandidate(p,kind,course){
+        // Prefer existing mapped features. Fetch OSM only when not already cached.
+        const candidates=[];
+        for(const h of Object.values(course.holes||{})){
+          for(const f of features(h))if(f.kind===kind&&f.source==='osm')candidates.push(f.points);
+          for(const f of h.hazards||[])if(f.kind===kind)candidates.push(f.points);
+        }
+        const hit=arr=>arr.map(clean).filter(a=>a.length>=3&&aiContains(p,a)).sort((a,b)=>hazardArea({points:a})-hazardArea({points:b}))[0];
+        const existing=hit(candidates);if(existing)return {points:existing,source:'mapped'};
+        if(!['fairway','green','tee','water','bunker','trees','path'].includes(kind))return null;
+        const arr=await guidedOSMFeatures(course);
+        const matching=arr.filter(f=>f.tags?.golf===kind).map(osmGeoPoints).filter(a=>a.length>=4&&gpsMeters(a[0],a.at(-1))<2);
+        const found=hit(matching);return found?{points:found,source:'osm'}:null;
       }
       function propose(points,source){
         pending={kind:$('#landKind').value,points,source};
         preview.clearLayers();
         L.polygon(points.map(p=>[p.lat,p.lng]),{pane:'ddLandscapeCandidate',renderer:candidateRenderer,interactive:false,color:'#05baff',weight:3,fillColor:'#38b6ff',fillOpacity:.25,dashArray:'5,3'}).addTo(preview);
         $('#landAccept').disabled=false;
-        msg('Check the blue outline. Keep Polygon to save it, or change tolerance and click again.');
+        msg('Check the blue outline. Keep Polygon to save it, or Cancel to discard it.');
       }
       // Bounded, seed-colour region growing with 4-connected pixels.
       function floodContour(data,w,h,sx,sy,tolerance){
@@ -3227,16 +3272,22 @@
       }
       window.ddLandscapeCapture=e=>{
         if(!mode)return false;
-        if(!isSameSource()||!$('#landAuthorized').checked||featureCourse!==state.course||featureHole!==state.hole){cancel();$('#landAuthorized').checked=false;msg('View or imagery changed. Re-select a landscape tool.');return true;}
+        if(!isSameSource()||featureCourse!==state.course||featureHole!==state.hole){cancel();$('#landAuthorized').checked=false;msg('View or imagery changed. Re-select a landscape tool.');return true;}
         if(busy||mode==='review')return true;
         if(mode==='draw'){
-          draft.push({lat:e.latlng.lat,lng:e.latlng.lng});preview.clearLayers();
-          L.polyline(draft.map(p=>[p.lat,p.lng]),{pane:'ddLandscapeCandidate',renderer:candidateRenderer,interactive:false,color:'#05baff',weight:3}).addTo(preview);
-          $('#landFinish').disabled=draft.length<3;return true;
+          if(!drawingOnGraphic&&!$('#landAuthorized').checked){cancel();msg('Imagery extraction authorization is required for satellite drawing.');return true;}
+          draft.push({lat:e.latlng.lat,lng:e.latlng.lng});drawVertices();return true;
         }
         const seq=++epoch,layer=baseLayer,center=map.getCenter(),zoom=map.getZoom(),point=e.containerPoint;busy=true;resetPending();
-        msg('Detecting connected pixels…');
+        const kind=$('#landKind').value,course=state.course,click={lat:e.latlng.lat,lng:e.latlng.lng},pixelAllowed=$('#landAuthorized').checked&&!graphicMode;
+        msg(pixelAllowed?'Detecting connected pixels…':'Searching mapped and OSM polygons…');
         (async()=>{try{
+          if(!pixelAllowed){
+            const found=await osmCandidate(click,kind,course);
+            if(seq!==epoch||course!==state.course||kind!==$('#landKind').value)return;
+            if(!found)throw Error('No existing polygon found here. Try Draw Polygon on Graphic Preview or use imagery explicitly licensed for pixel detection.');
+            propose(found.points,found.source);return;
+          }
           const crop=await imageCrop(point,layer);
           if(seq!==epoch||layer!==baseLayer||!map.getCenter().equals(center)||map.getZoom()!==zoom||state.course!==featureCourse||state.hole!==featureHole){if(seq===epoch)msg('Map moved during detection; click the feature again.');return;}
           const ring=floodContour(crop.data,crop.w,crop.h,Math.floor(point.x-crop.x),Math.floor(point.y-crop.y),Number($('#landTolerance').value));
@@ -3247,17 +3298,20 @@
       };
       // Re-run is explicit: change tolerance then click the same feature again.
       $('#landTolerance').oninput=()=>$('#landToleranceValue').textContent=$('#landTolerance').value;
-      $('#landKind').onchange=()=>{if(mode==='review')mode='draw';resetPending();msg('Feature type selected. Click the feature boundary or interior.');};
-      $('#landAuthorized').onchange=()=>{if(!$('#landAuthorized').checked)cancel();};
+      $('#landKind').onchange=()=>{epoch++;busy=false;replaceFeature=null;if(mode==='review')mode='draw';resetPending();msg(mode?'Feature type selected. Click the map.':'Feature type selected. Choose Smart Polygon or Draw Polygon.');};
+      $('#landAuthorized').onchange=()=>{cancel();msg($('#landAuthorized').checked?'Imagery authorization confirmed for this source. Choose Smart Polygon or Draw Polygon.':'Pixel detection disabled. OSM lookup and independent graphic drawing are available.');};
       $('#landSatellite').onclick=()=>showGraphic(false);
       $('#landGraphic').onclick=()=>showGraphic(true);
       $('#landSmart').onclick=()=>arm('smart');$('#landDraw').onclick=()=>arm('draw');
       $('#landCancel').onclick=()=>{cancel();msg('Landscape selection cancelled.');};
-      $('#landFinish').onclick=()=>{if(mode==='draw'&&draft.length>=3){const a=draft;let area=0;for(let i=0;i<a.length;i++){const p=a[i],q=a[(i+1)%a.length];area+=(p.lng-a[0].lng)*(q.lat-a[0].lat)-(q.lng-a[0].lng)*(p.lat-a[0].lat);}if(Math.abs(area)<1e-12){msg('Draw a non-zero area with at least three distinct points.');return;}propose([...draft],'drawn');$('#landFinish').disabled=true;mode='review';}};
+      $('#landUndo').onclick=()=>{if(mode==='draw'){draft.pop();drawVertices();}};
+      $('#landFinish').onclick=()=>{if(mode==='draw'&&draft.length>=3){const a=draft;let area=0;for(let i=0;i<a.length;i++){const p=a[i],q=a[(i+1)%a.length];area+=(p.lng-a[0].lng)*(q.lat-a[0].lat)-(q.lng-a[0].lng)*(p.lat-a[0].lat);}if(Math.abs(area)<1e-12){msg('Draw a non-zero area with at least three distinct points.');return;}propose([...draft],'drawn');$('#landFinish').disabled=true;$('#landUndo').disabled=true;mode='review';}};
       $('#landAccept').onclick=()=>{
-        if(!pending||!selected()||featureCourse!==state.course||featureHole!==state.hole||!isSameSource()||!$('#landAuthorized').checked){cancel();msg('Selection expired. Select the feature again.');return;}
+        if(!pending||!selected()||featureCourse!==state.course||featureHole!==state.hole||!isSameSource()||((pending.source==='pixel'||pending.source==='drawn'&&!drawingOnGraphic)&&!$('#landAuthorized').checked)){cancel();msg('Selection expired. Select the feature again.');return;}
         const h=selected(),f=pending;
-        h.landscape=[...features(h),{...f,id:'land-'+Date.now()+'-'+Math.random().toString(36).slice(2,8),imagery:currentImagery?.type||'unknown'}];
+        const prior=features(h).filter(v=>v!==replaceFeature);
+        h.landscape=[...prior,{...f,id:'land-'+Date.now()+'-'+Math.random().toString(36).slice(2,8),...(f.source==='pixel'||f.source==='drawn'&&!drawingOnGraphic?{imagery:currentImagery?.type||'unknown'}:{})}];
+        if(f.source==='osm')state.course.mappingSources={...(state.course.mappingSources||{}),osm:{attribution:'© OpenStreetMap contributors',licence:'ODbL',reviewRequired:true}};
         cancel();render();msg('Polygon kept for this hole. Save or publish the course to retain it.');
       };
       // Existing permitted OSM data: import closed ways near mapped hole corridors.
