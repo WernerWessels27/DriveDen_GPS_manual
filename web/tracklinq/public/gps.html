@@ -3671,6 +3671,8 @@ function ensureInitialFraming(){
       const order=['rough','trees','fairway','path','tee','green','water','bunker','tree'];
 
       const pane=map.createPane('ddGpsGraphic');pane.style.zIndex=380;pane.style.pointerEvents='none';
+      // Independent canopy pane: terrain SVG can be recreated at any zoom without covering trees.
+      const treePane=map.createPane('ddGpsTrees',pane.parentNode);treePane.style.zIndex=395;treePane.style.pointerEvents='none';
       const renderer=L.svg({pane:'ddGpsGraphic',padding:0.5});
       const graphic=L.layerGroup().addTo(map);
       const valid=p=>p&&Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180;
@@ -3763,7 +3765,7 @@ function ensureInitialFraming(){
       function paintTree(point,diameter,overSatellite=false){
         if(!valid(point)||treeMarkers.length>=1500)return;
         const d=treeDiameter(diameter),variant=hash(point.lat*731+point.lng*911)>.65?1:0;
-        const marker=L.marker([point.lat,point.lng],{pane:'ddGpsGraphic',icon:treeIcon(point,d,variant),interactive:false,keyboard:false,opacity:overSatellite?.85:1}).addTo(graphic);
+        const marker=L.marker([point.lat,point.lng],{pane:'ddGpsTrees',icon:treeIcon(point,d,variant),interactive:false,keyboard:false,opacity:overSatellite?.85:1}).addTo(graphic);
         treeMarkers.push({marker,point,d,variant});
       }
       map.on('zoomend',()=>{for(const t of treeMarkers)t.marker.setIcon(treeIcon(t.point,t.d,t.variant));});
