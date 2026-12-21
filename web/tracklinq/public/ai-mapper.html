@@ -145,10 +145,12 @@
     <div id="apiMapperStatus" class="status" role="status">Search online to import a course.</div>
 
       <div class="row" style="margin-top:10px;">
-        <select id="publishedCourseSelect" aria-label="Published courses"><option value="">Published courses…</option></select>
-        <button id="loadPublishedCourse" type="button">Open Published Course</button>
+        <select id="publishedCourseSelect" aria-label="Existing courses"><option value="">Choose existing course…</option></select>
+        <button id="loadPublishedCourse" type="button" disabled>Open Course</button>
       </div>
-      <div class="saveRow"><button id="refreshPublishedCourses" type="button">Refresh Published List</button></div>
+      <input id="publishedCourseFilter" type="search" placeholder="Filter existing courses by name…" aria-label="Filter existing courses" style="width:100%;margin-top:6px;" autocomplete="off">
+      <div class="saveRow"><button id="refreshPublishedCourses" type="button">Refresh Course List</button></div>
+      <div id="existingCourseStatus" class="status" role="status">Loading existing courses…</div>
 <details class="dd-subdetails"><summary>Jump to coordinates</summary>    <h3>Go To Course</h3>
     <div class="row">
       <div>
@@ -269,7 +271,7 @@
 </div>
 <details class="dd-section"><summary>3. Verify scorecard &amp; publish</summary>    <section class="mapperHighlight">
       <h3>Publish Enhanced Course (PostgreSQL)</h3>
-      <div class="muted">Publishes fully mapped, verified courses straight to Enhanced Search. Existing GitHub courses and PIN access are unchanged. To reopen a published course, choose it below.</div>
+      <div class="muted">Publishes fully mapped, verified courses straight to Enhanced Search. Existing GitHub courses and PIN access are unchanged. To reopen an Enhanced or legacy course, use Load course above.</div>
       <section class="mapperHighlight" style="background:#fff;margin-top:10px" id="strokeIndexEditor">
         <h3>Stroke Index Assistant (Any Course)</h3>
         <div class="muted">Verified Stroke Indexes are loaded automatically when a matching course scorecard is available. Otherwise SI is loaded from the course API when provided. If anything is missing, upload the club's scorecard photo/PDF or paste scorecard text here. The reader suggests all hole indexes for you to review. It never changes your mapped coordinates.</div>
@@ -1377,7 +1379,8 @@
       $('#coursePin').value = obj.course?.pin || '';
       ensureCoursePin();
       const nums = Object.keys(obj.holes||{}).map(k=>+k).filter(n=>Number.isFinite(n));
-      const inferredCount = nums.length ? Math.max(Math.max(...nums), 18) : 18;
+      const maxHole = Math.max(0,...nums);
+      const inferredCount = maxHole===9 && nums.length===9 ? 9 : ([18,27,36].find(n=>n>=maxHole) || 36);
       $('#holeCount').value = String(inferredCount);
       state.holeCount = inferredCount;
       state.hole = 1;
@@ -2731,26 +2734,82 @@
 
     const publishMessage=$('#publishStatus');
     let mapperPublishSecret=''; // memory only; not stored in localStorage or URL
+    // Read both the merged GPS index and the DB list. Keep different IDs even
+    // when names match: the old course and its enhanced version are distinct.
+    let existingCourses = [], existingListRequest = 0, existingOpenBusy = false;
+    function mergeExistingCourses(indexRows, enhancedRows){
+      const byId=new Map();
+      for(const c of [...indexRows,...enhancedRows]){
+        if(!c || typeof c.id!=='string' || !c.id.trim() || !String(c.name||'').trim())continue;
+        const key=c.id.toLowerCase(), previous=byId.get(key);
+        byId.set(key,{id:c.id,name:String(c.name),enhanced:/^dd-/i.test(c.id)||previous?.enhanced===true,
+          active:c.active??previous?.active??true});
+      }
+      return [...byId.values()].sort((a,b)=>a.name.localeCompare(b.name)||Number(b.enhanced)-Number(a.enhanced)||a.id.localeCompare(b.id));
+    }
+    function renderExistingCourses(preferredId=$('#publishedCourseSelect').value){
+      const select=$('#publishedCourseSelect'), q=$('#publishedCourseFilter').value.trim().toLowerCase();
+      const matches=existingCourses.filter(c=>!q||[c.name,c.id,c.enhanced?'enhanced':'legacy old mapper'].some(v=>v.toLowerCase().includes(q)));
+      select.replaceChildren(new Option(matches.length?'Choose existing course…':'No matching courses',''));
+      const enhanced=new Map([[true,document.createElement('optgroup')],[false,document.createElement('optgroup')]]);
+      enhanced.get(true).label='Enhanced / new mapper';
+      enhanced.get(false).label='Legacy / old mapper';
+      for(const c of matches)enhanced.get(c.enhanced).append(new Option(c.name+(c.active===false?' (inactive)':'')+' — '+c.id,c.id));
+      for(const g of enhanced.values())if(g.children.length)select.append(g);
+      if(matches.some(c=>c.id===preferredId))select.value=preferredId;
+      $('#loadPublishedCourse').disabled=existingOpenBusy||!select.value;
+    }
     async function refreshPublishedCourses(){
-      const select=$('#publishedCourseSelect');
-      select.replaceChildren(new Option('Published courses…',''));
-      try{
-        const res=await fetch('/api/enhanced-courses',{cache:'no-store'});
-        const data=await res.json();if(!res.ok||!data.ok)throw Error(data.error||'Could not load courses');
-        (data.courses||[]).forEach(c=>select.add(new Option(c.name,c.id)));
-      }catch(e){publishMessage.textContent=e.message;}
+      const seq=++existingListRequest, selected=$('#publishedCourseSelect').value;
+      const msg=$('#existingCourseStatus');
+      msg.textContent='Refreshing existing courses…';
+      const read=async(path)=>{
+        const res=await fetch(path+(path.includes('?')?'&':'?')+'ts='+Date.now(),{cache:'no-store',headers:{'Cache-Control':'no-cache'}});
+        const data=await res.json();
+        if(!res.ok||data.ok===false||!Array.isArray(data.courses))throw Error(data.error||'Course list unavailable');
+        return data.courses;
+      };
+      const [index,db]=await Promise.allSettled([read('/courses/index.json'),read('/api/enhanced-courses')]);
+      if(seq!==existingListRequest)return;
+      if(index.status==='rejected'&&db.status==='rejected'){
+        msg.textContent='Could not refresh existing courses. '+(existingCourses.length?'Previous list retained. ':'')+'Please retry.';
+        return;
+      }
+      // On partial failures retain previously known entries from the missing source.
+      const indexed=index.status==='fulfilled'?index.value:existingCourses.filter(c=>!c.enhanced);
+      const published=db.status==='fulfilled'?db.value:existingCourses.filter(c=>c.enhanced);
+      existingCourses=mergeExistingCourses(indexed,published);
+      renderExistingCourses(selected);
+      const n=existingCourses.filter(c=>c.enhanced).length;
+      msg.textContent=existingCourses.length+' courses: '+n+' enhanced, '+(existingCourses.length-n)+' legacy.'
+        +(index.status==='rejected'?' Legacy index unavailable; refresh to retry.':'')
+        +(db.status==='rejected'?' Enhanced database list unavailable; refresh to retry.':'');
     }
     $('#refreshPublishedCourses').addEventListener('click',refreshPublishedCourses);
+    $('#publishedCourseFilter').addEventListener('input',()=>renderExistingCourses());
+    $('#publishedCourseSelect').addEventListener('change',()=>{$('#loadPublishedCourse').disabled=existingOpenBusy||!$('#publishedCourseSelect').value;});
     $('#loadPublishedCourse').addEventListener('click',async()=>{
-      const id=$('#publishedCourseSelect').value;
-      if(!id)return;
-      if(!confirm('Load published course into Mapper? Export or save your existing draft first.'))return;
+      const id=$('#publishedCourseSelect').value, chosen=existingCourses.find(c=>c.id===id);
+      if(!chosen||existingOpenBusy)return;
+      if(!confirm('Open '+chosen.name+' in Mapper? Export or save your existing draft first.'))return;
+      const msg=$('#existingCourseStatus');
+      existingOpenBusy=true;$('#loadPublishedCourse').disabled=true;
+      msg.textContent='Opening '+chosen.name+'…';
       try{
-        const res=await fetch(`/courses/${encodeURIComponent(id)}.json`,{cache:'no-store'});
-        if(!res.ok)throw Error('Could not load this course');
-        loadCourseObject(await res.json(),'Published DriveDen course');
-        syncVerificationUI();
-      }catch(e){publishMessage.textContent=e.message;}
+        const res=await fetch('/courses/'+encodeURIComponent(id)+'.json?ts='+Date.now(),{cache:'no-store',headers:{'Cache-Control':'no-cache'}});
+        if(!res.ok)throw Error('Could not load this course (HTTP '+res.status+')');
+        const obj=await res.json();
+        if(!obj||typeof obj!=='object'||!obj.course||!obj.holes||typeof obj.holes!=='object'||!Object.keys(obj.holes).length)
+          throw Error('The course file does not contain mapped holes.');
+        loadCourseObject(obj,chosen.enhanced?'Enhanced DriveDen course':'Legacy DriveDen course');
+        if(!chosen.enhanced){
+          // Never imply that opening or editing a legacy draft changes the original.
+          state.course.verification={...(state.course.verification||{}),coordinatesChecked:false,scorecardChecked:false};
+          syncVerificationUI();
+        }
+        msg.textContent='Opened '+chosen.name+' ('+(chosen.enhanced?'Enhanced':'Legacy')+'). Original saved course unchanged.';
+      }catch(e){msg.textContent=e.message;}
+      finally{existingOpenBusy=false;$('#loadPublishedCourse').disabled=!$('#publishedCourseSelect').value;}
     });
     $('#publishEnhanced').addEventListener('click',async()=>{
       const b=$('#publishEnhanced');
@@ -2797,7 +2856,7 @@
         if(!res.ok||!result.ok)throw Error(result.error||'Publishing failed');
         $('#courseId').value=result.id;state.course.course.id=result.id;
         publishMessage.textContent=`${result.replaced?'Updated':'Published'} ${result.name} (${result.holes} holes). Search for it under DriveDen Enhanced Courses.`;
-        await refreshPublishedCourses();$('#publishedCourseSelect').value=result.id;
+        $('#publishedCourseFilter').value='';await refreshPublishedCourses();renderExistingCourses(result.id);
       }catch(e){
         if(/token|unauthor/i.test(e.message))mapperPublishSecret='';
         publishMessage.textContent=e.message||'Publishing failed.';
