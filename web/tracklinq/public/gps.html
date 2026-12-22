@@ -896,7 +896,7 @@ body[data-large-text="on"] .noGoWarningBtn { font-size: 24px; padding: 16px 28px
 #graphicToggleBtn:disabled{opacity:.5}
 #map.dd-gps-graphic{background:#e6ecdc}
 #graphicAttribution{position:absolute;right:4px;bottom:2px;z-index:1100;font:10px system-ui;background:rgba(255,255,255,.85);color:#26402c;padding:2px 4px;border-radius:3px}
-#graphicAttribution a{color:inherit}
+#graphicAttribution a{color:inherit}#graphicAttribution a[hidden]{display:none!important}
 </style>
 </head>
 <body data-theme="light">
@@ -910,7 +910,7 @@ body[data-large-text="on"] .noGoWarningBtn { font-size: 24px; padding: 16px 28px
     <button class="settingsBtn" id="hazardsToggleBtn" type="button" aria-pressed="true" title="Show or hide hazards" aria-label="Show or hide hazards"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3z" style="fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round"/><path d="M12 9v5" style="stroke:currentColor;stroke-width:2;stroke-linecap:round"/><circle cx="12" cy="17.5" r="1" style="fill:currentColor"/></svg></button>
     <button class="settingsBtn" id="graphicToggleBtn" type="button" hidden aria-pressed="false" title="Switch to graphic course view" aria-label="Switch to graphic course view">Graphic</button>
   </div>
-  <div id="graphicAttribution" hidden><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></div>
+  <div id="graphicAttribution" hidden><a id="graphicOsmCredit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> <a id="graphicCanopyCredit" href="https://registry.opendata.aws/dataforgood-fb-forestsv2/" target="_blank" rel="noopener" title="Meta and World Resources Institute, 2026. CHMv2. Source imagery © 2016 Vantor. CC BY 4.0; converted to approximate tree polygons by DriveDen.">Meta/WRI CHMv2 · CC BY 4.0</a></div>
 
   <!-- GPS Settings modal -->
   <div class="modalBack" id="settingsModal">
@@ -3865,7 +3865,8 @@ function ensureInitialFraming(){
           }
           active=on;
         }
-        $('#graphicAttribution').hidden=!(on&&(course?.mappingSources?.osm||features(h).some(v=>v?.source==='osm')));
+        const osmCredit=!!(on&&(course?.mappingSources?.osm||features(h).some(v=>v?.source==='osm'))),canopyCredit=!!(on&&(course?.mappingSources?.canopy||features(h).some(v=>v?.source==='canopy-v2')));
+        $('#graphicOsmCredit').hidden=!osmCredit;$('#graphicCanopyCredit').hidden=!canopyCredit;$('#graphicAttribution').hidden=!(osmCredit||canopyCredit);
         if(!on)return;
         const items=[],seen=new Set();
         const add=(kind,points,line,id,diameter)=>{const p=clean(points);if(!Object.hasOwn(palette,kind)||p.length<(kind==='tree'?1:line?2:3))return;const key=id||kind+':'+JSON.stringify(p);if(seen.has(key))return;seen.add(key);items.push({kind,p,line,diameter});};
