@@ -3670,9 +3670,13 @@ function ensureInitialFraming(){
       const palette={rough:'#57783d',fairway:'#83b54d',trees:'#57783d',tree:'#315a36',path:'#d0c7b3',tee:'#a0ca76',green:'#a3cb68',water:'#3b91b9',bunker:'#eadab1'};
       const order=['rough','trees','fairway','path','tee','green','water','bunker','tree'];
 
-      const pane=map.createPane('ddGpsGraphic');pane.style.zIndex=380;pane.style.pointerEvents='none';
-      // Independent canopy pane: terrain SVG can be recreated at any zoom without covering trees.
-      const treePane=map.createPane('ddGpsTrees',pane.parentNode);treePane.style.zIndex=395;treePane.style.pointerEvents='none';
+      // leaflet-rotate places geographic vectors in rotatePane, but marker anchors
+      // are already rotated by the Marker plugin and must live in norotatePane.
+      // Use the same parent panes as standard terrain and pins to avoid no/double rotation.
+      const terrainParent=map.getPane('overlayPane').parentNode;
+      const markerParent=map.getPane('markerPane').parentNode;
+      const pane=map.createPane('ddGpsGraphic',terrainParent);pane.style.zIndex=380;pane.style.pointerEvents='none';
+      const treePane=map.createPane('ddGpsTrees',markerParent);treePane.style.zIndex=395;treePane.style.pointerEvents='none';
       const renderer=L.svg({pane:'ddGpsGraphic',padding:0.5});
       const graphic=L.layerGroup().addTo(map);
       const valid=p=>p&&Number.isFinite(p.lat)&&Number.isFinite(p.lng)&&Math.abs(p.lat)<=90&&Math.abs(p.lng)<=180;
@@ -3911,9 +3915,9 @@ function ensureInitialFraming(){
     function renderHole(){
       clearMarkers();
       const h = state.course.holes[String(state.hole)];
+      if(!state.apiMode) updateBearingForHole();
       gpsGraphic.refresh();
       loadNoGoZonesForHole(h);
-      if(!state.apiMode) updateBearingForHole();
       $('#holeNo').textContent = state.hole;
       $('#par').textContent = h?.par ?? '-';
       $('#stroke').textContent = h?.stroke ?? '-';
