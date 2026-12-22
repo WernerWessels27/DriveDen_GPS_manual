@@ -105,7 +105,7 @@
     #landscapeTools .row{align-items:center}
     #landscapeTools button[aria-pressed="true"]{background:#087ebc;color:white;border-color:#087ebc}
     #landscapeFeatureList{max-height:160px;overflow:auto}
-    #map.dd-graphic{background:#e6ecdc}
+    #map.dd-graphic{background:#57783d}
     #map.dd-graphic .leaflet-tile-pane{visibility:hidden}
     #map.dd-graphic .leaflet-overlay-pane{visibility:hidden}
     #map.dd-graphic .leaflet-marker-pane{visibility:visible}
@@ -260,7 +260,7 @@
 <details class="dd-section" id="landscapeTools" open><summary>Landscape &amp; Graphic View</summary>
   <div class="row"><button id="landSatellite" type="button" aria-pressed="true">Satellite</button><button id="landGraphic" type="button" aria-pressed="false">Graphic Preview</button></div>
   <div class="saveRow"><button id="landImportOSM" type="button">Import OSM Landscape</button></div>
-  <div class="row" style="margin-top:6px"><button id="landAutoTrees" type="button">Auto Detect Trees</button><label class="muted">Sensitivity<select id="landAutoSensitivity"><option value="low">Conservative (5 m+)</option><option value="medium" selected>Balanced (3 m+)</option><option value="high">More trees (2 m+)</option></select></label></div>
+  <div class="row" style="margin-top:6px"><button id="landAutoTrees" type="button">Auto Detect Trees</button><label class="muted">Scan area<select id="landAutoScope"><option value="hole">Selected hole</option><option value="course">Whole course</option></select></label><label class="muted">Sensitivity<select id="landAutoSensitivity"><option value="low">Conservative (5 m+)</option><option value="medium" selected>Balanced (3 m+)</option><option value="high">More trees (2 m+)</option></select></label></div>
   <div class="muted" style="margin:5px 0">Tree detection: <a href="https://registry.opendata.aws/dataforgood-fb-forestsv2/" target="_blank" rel="noopener">Meta &amp; WRI canopy height v2</a> (CC BY 4.0). No satellite image extraction required.</div>
   <div id="landAutoReview" hidden><div class="saveRow"><button id="landAutoKeep" type="button">Keep Selected</button><button id="landAutoDiscard" type="button">Discard</button></div><div id="landAutoList" style="max-height:180px;overflow:auto"></div></div>
   <label class="muted">Feature type<select id="landKind" style="width:100%"><option value="fairway">Fairway</option><option value="green">Putting green</option><option value="tee">Tee box</option><option value="bunker">Bunker</option><option value="water">Water</option><option value="trees">Forest / tree cluster</option><option value="path">Cart path</option><option value="rough">Rough</option></select></label>
@@ -3276,7 +3276,16 @@
         for(const k of order)for(const v of items.filter(x=>x.kind===k)){if(k!=='tree')paint(k,v.p,v.line);}
         // Draw entire individual crowns last, on top of terrain, never as a clipped fill.
         for(const v of items)if(v.kind==='tree')paintTree(v.p[0],v.diameter);
-        for(const v of items)if(v.kind==='trees')for(const t of forestPoints(smoothPoints(v.p)))paintTree(t.point,t.diameter);
+        const forests=items.filter(v=>v.kind==='trees').map(v=>forestPoints(smoothPoints(v.p))).filter(a=>a.length);
+        const free=Math.max(0,2200-treeMarkers.length),total=forests.reduce((n,a)=>n+a.length,0);
+        // Spread the overview tree budget across every forest instead of omitting
+        // later holes once the marker budget is reached.
+        if(total<=free){for(const a of forests)for(const t of a)paintTree(t.point,t.diameter);}
+        else if(free>0){
+          const reserved=Math.min(free,forests.length),extra=free-reserved,weight=Math.max(1,total-forests.length);
+          const allocations=forests.map(a=>1+Math.floor(extra*(a.length-1)/weight));
+          for(let i=0;i<reserved;i++){const a=forests[i],n=Math.min(a.length,allocations[i]);for(let j=0;j<n;j++){const t=a[Math.floor((j+.5)*a.length/n)];paintTree(t.point,t.diameter);}}
+        }
       }
       function render(){
         graphic.clearLayers();treeMarkers.length=0;grassFringes.length=0;
@@ -3463,7 +3472,8 @@
       async function fetchCanopyGrid(frame){
         if(!mapperPublishSecret)mapperPublishSecret=prompt('Enter your Mapper publishing token:')?.trim()||'';
         if(!mapperPublishSecret)throw Error('Mapper token required for canopy lookup.');
-        const nw=map.containerPointToLatLng([frame.x,frame.y]),se=map.containerPointToLatLng([frame.x+frame.gw*frame.step,frame.y+frame.gh*frame.step]);
+        const unproject=frame.unproject||((p)=>map.containerPointToLatLng(p));
+        const nw=unproject([frame.x,frame.y]),se=unproject([frame.x+frame.gw*frame.step,frame.y+frame.gh*frame.step]);
         const res=await fetch('/api/mapper/canopy-grid',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','x-mapper-publish-token':mapperPublishSecret},body:JSON.stringify({north:nw.lat,south:se.lat,west:nw.lng,east:se.lng,width:frame.gw,height:frame.gh})});
         if(res.status===401)mapperPublishSecret='';
         const d=await res.json();if(!res.ok||!d.ok)throw Error(d.error||'Canopy lookup failed.');
@@ -3484,11 +3494,53 @@
         const gw=Math.ceil(w/step),gh=Math.ceil(hgt/step);
         return {x,y,w,h:hgt,gw,gh,step,mpp,unit:mpp*step,outline,point:L.point((minX+maxX)/2,(minY+maxY)/2),radius:Math.ceil(Math.max(w,hgt)/2)+2};
       }
+      // World-coordinate, tiled scan of the complete course envelope. This does not
+      // depend on viewport zoom; includes the rough and spaces between mapped holes.
+      function courseScanFrames(course){
+        const holes=Object.entries(course.holes||{}).filter(([,h])=>clean(h.outline).length>=3||valid(h.pins?.MID));
+        if(!holes.length)throw Error('Map the course holes before scanning the whole course.');
+        const zoom=19,project=p=>map.project([p.lat,p.lng],zoom),unproject=p=>map.unproject(L.point(p[0],p[1]),zoom);
+        const positions=holes.flatMap(([,h])=>clean(h.outline).concat(clean([h.pins?.TEE,h.pins?.MID,h.pins?.BACK])));
+        if(positions.length<3)throw Error('Map hole outlines before scanning the whole course.');
+        const raw=positions.map(project).sort((a,b)=>a.x-b.x||a.y-b.y),cross=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+        const hullHalf=arr=>{const v=[];for(const p of arr){while(v.length>=2&&cross(v[v.length-2],v[v.length-1],p)<=0)v.pop();v.push(p);}return v;};
+        const lower=hullHalf(raw),upper=hullHalf([...raw].reverse()),hull=[...lower.slice(0,-1),...upper.slice(0,-1)];
+        if(hull.length<3)throw Error('Course geometry is too narrow; map hole outlines first.');
+        const midLat=positions.reduce((t,p)=>t+p.lat,0)/positions.length,mpp=40075016.686*Math.cos(midLat*Math.PI/180)/(256*2**zoom);
+        const step=1/mpp,pad=20/mpp,minX=Math.floor((Math.min(...hull.map(p=>p.x))-pad)/step)*step,minY=Math.floor((Math.min(...hull.map(p=>p.y))-pad)/step)*step;
+        const gw=Math.ceil((Math.max(...hull.map(p=>p.x))+pad-minX)/step),gh=Math.ceil((Math.max(...hull.map(p=>p.y))+pad-minY)/step);
+        const outline=hull.map(p=>{const a=unproject([p.x,p.y]);return {lat:a.lat,lng:a.lng};}),frames=[];
+        // 850 x 850 metre chunks stay inside the server limits. No overlap
+        // between cells, so shared forest geometry does not duplicate scans.
+        for(let j=0;j<gh;j+=850)for(let i=0;i<gw;i+=850){
+          const w=Math.min(850,gw-i),h=Math.min(850,gh-j);
+          if(w<4||h<4)continue;
+          frames.push({x:minX+i*step,y:minY+j*step,gw:w,gh:h,step,unit:1,mpp,outline,project,unproject,fullCourse:true});
+        }
+        if(frames.length>36)throw Error('Course envelope is too large for one scan. Check course coordinates or scan individual holes.');
+        const holeGeo=holes.map(([n,h])=>({n,outline:clean(h.outline).map(project),anchors:clean([h.pins?.TEE,h.pins?.MID,h.pins?.BACK]).map(project)}));
+        const assign=points=>{
+          const c=aiCentre(points),p=project(c);
+          let best=holeGeo[0].n,d=Infinity;
+          for(const h of holeGeo){
+            let dist=Infinity;const a=h.outline.length>=3?h.outline:h.anchors;
+            for(let i=0;i<a.length;i++){
+              const u=a[i],v=a[h.outline.length>=3?(i+1)%a.length:Math.min(i+1,a.length-1)],dx=v.x-u.x,dy=v.y-u.y,t=Math.max(0,Math.min(1,((p.x-u.x)*dx+(p.y-u.y)*dy)/(dx*dx+dy*dy||1)));
+              dist=Math.min(dist,Math.hypot(p.x-u.x-t*dx,p.y-u.y-t*dy));
+            }
+            // Prefer the mapped corridor when a candidate is inside it.
+            const hh=course.holes[h.n];if(clean(hh.outline).length>=3&&aiContains(c,hh.outline))dist=0;
+            if(dist<d){best=h.n;d=dist;}
+          }
+          return String(best);
+        };
+        return {frames,assign};
+      }
       function scanMasks(frame,h,osm){
         const {gw,gh,x,y,step,unit}=frame;
         const make=()=>{const c=document.createElement('canvas');c.width=gw;c.height=gh;return c.getContext('2d',{willReadFrequently:true});};
         const roi=make(),ex=make(),woods=make();
-        const project=p=>{const pt=map.latLngToContainerPoint([p.lat,p.lng]);return [(pt.x-x)/step,(pt.y-y)/step];};
+        const project=p=>{const pt=frame.project?frame.project(p):map.latLngToContainerPoint([p.lat,p.lng]);return [(pt.x-x)/step,(pt.y-y)/step];};
         const draw=(ctx,points,fill=true,width=0)=>{
           const p=clean(points).map(project);if(!p.length)return;
           ctx.fillStyle='#fff';ctx.strokeStyle='#fff';ctx.lineJoin='round';ctx.lineCap='round';
@@ -3514,8 +3566,10 @@
           if(k==='trees'&&p.length>=4&&gpsMeters(p[0],p.at(-1))<2)draw(woods,p,true,0);
         }
         // Even when a green is only represented by pins, keep likely playing areas clear.
-        if(!features(h).some(f=>f.kind==='green')&&!osm.some(f=>f.tags?.golf==='green'&&osmGeoPoints(f).some(p=>valid(h.pins?.MID)&&gpsMeters(p,h.pins.MID)<30)))draw(ex,[h.pins?.MID],false,24/unit);
-        if(!features(h).some(f=>f.kind==='tee'))draw(ex,[h.pins?.TEE],false,10/unit);
+        for(const hole of (frame.fullCourse?Object.values(state.course.holes||{}):[h])){
+          if(!features(hole).some(f=>f.kind==='green')&&!osm.some(f=>f.tags?.golf==='green'&&osmGeoPoints(f).some(p=>valid(hole.pins?.MID)&&gpsMeters(p,hole.pins.MID)<30)))draw(ex,[hole.pins?.MID],false,24/unit);
+          if(!features(hole).some(f=>f.kind==='tee'))draw(ex,[hole.pins?.TEE],false,10/unit);
+        }
         const r=roi.getImageData(0,0,gw,gh).data,e=ex.getImageData(0,0,gw,gh).data,o=woods.getImageData(0,0,gw,gh).data,N=gw*gh;
         const allowed=new Uint8Array(N),forest=new Uint8Array(N),excluded=new Uint8Array(N);
         for(let i=0;i<N;i++){excluded[i]=e[i*4+3]>48?1:0;allowed[i]=r[i*4+3]>125&&!excluded[i]?1:0;forest[i]=allowed[i]&&o[i*4+3]>125?1:0;}
@@ -3530,7 +3584,7 @@
       // Raster components are converted to bounded, concave polygon outlines.
       function treeComponents(mask,frame,masks,source,depth=0){
         const {gw:w,gh:h,step,x,y,unit}=frame,N=w*h,visited=new Uint32Array(N),q=new Int32Array(N),out=[];let label=0;
-        const geo=(xx,yy)=>{const p=map.containerPointToLatLng([x+xx*step,y+yy*step]);return {lat:p.lat,lng:p.lng};};
+        const geo=(xx,yy)=>{const p=frame.unproject?frame.unproject([x+xx*step,y+yy*step]):map.containerPointToLatLng([x+xx*step,y+yy*step]);return {lat:p.lat,lng:p.lng};};
         for(let seed=0;seed<N&&out.length<300;seed++){
           if(!mask[seed]||visited[seed])continue;
           ++label;let head=0,tail=1,sx=0,sy=0,minX=w,minY=h,maxX=0,maxY=0;q[0]=seed;visited[seed]=label;
@@ -3586,7 +3640,7 @@
         for(const [i,v] of autoCandidates.entries()){
           const row=document.createElement('div');row.style.cssText='display:flex;align-items:center;gap:5px;margin:3px 0';
           const cb=document.createElement('input');cb.type='checkbox';cb.checked=v.keep;cb.style.width='auto';cb.onchange=()=>{v.keep=cb.checked;renderAutoReview();};
-          const text=document.createElement('span');text.style.flex='1';text.textContent=(v.kind==='tree'?(v.diameterM+' m tree'):'Forest')+' · '+(v.source==='osm'?'OSM':'Meta/WRI canopy');
+          const text=document.createElement('span');text.style.flex='1';text.textContent=(v.holeNo?'H'+v.holeNo+' · ':'')+(v.kind==='tree'?(v.diameterM+' m tree'):'Forest')+' · '+(v.source==='osm'?'OSM':'Meta/WRI canopy');
           const view=document.createElement('button');view.type='button';view.textContent='View';view.onclick=()=>{const p=v.points[0];map.panTo([p.lat,p.lng]);};
           row.append(cb,text,view);list.append(row);
           if(!v.keep)continue;
@@ -3595,43 +3649,65 @@
           else L.polygon(v.points.map(p=>[p.lat,p.lng]),style).addTo(preview);
         }
         const n=autoCandidates.filter(v=>v.keep).length;$('#landAutoKeep').disabled=!n;$('#landAutoReview').hidden=false;
-        msg(n+' / '+autoCandidates.length+' tree candidates selected. Review the blue shapes; Keep Selected adds them to this hole.');
+        msg(n+' / '+autoCandidates.length+' tree candidates selected. Review the blue shapes; Keep Selected adds them to the mapped hole(s).');
       }
       $('#landAutoTrees').onclick=async()=>{
         if(!selected())return msg('Open a mapped course first.');
-        cancel();const h=selected(),course=state.course,hole=state.hole,layer=baseLayer;
-        let frame;try{frame=treeScanFrame(h);}catch(e){
-          if(clean(h.outline).length<3)return msg(e.message);
-          // Frame the selected hole automatically, with room for rough and adjacent trees.
-          const p=clean(h.outline),b=L.latLngBounds(p.map(v=>[v.lat,v.lng])),c=b.getCenter(),dy=24/111132,dx=24/(111320*Math.max(.1,Math.cos(c.lat*Math.PI/180)));
-          map.fitBounds([[b.getSouth()-dy,b.getWest()-dx],[b.getNorth()+dy,b.getEast()+dx]],{padding:[24,24],animate:false});
-          try{frame=treeScanFrame(h);}catch(err){return msg(err.message);}
+        cancel();const h=selected(),course=state.course,hole=state.hole,layer=baseLayer,full=$('#landAutoScope').value==='course';
+        let frames,assign;
+        if(full){
+          try{({frames,assign}=courseScanFrames(course));}catch(e){return msg(e.message);}
+          state.allHolesVisible=true;renderWholeCourseOverview();render();fitMapToEntireCourse();
+        }else{
+          let frame;try{frame=treeScanFrame(h);}catch(e){
+            if(clean(h.outline).length<3)return msg(e.message);
+            const p=clean(h.outline),b=L.latLngBounds(p.map(v=>[v.lat,v.lng])),c=b.getCenter(),dy=24/111132,dx=24/(111320*Math.max(.1,Math.cos(c.lat*Math.PI/180)));
+            map.fitBounds([[b.getSouth()-dy,b.getWest()-dx],[b.getNorth()+dy,b.getEast()+dx]],{padding:[24,24],animate:false});
+            try{frame=treeScanFrame(h);}catch(err){return msg(err.message);}
+          }
+          frames=[frame];assign=()=>String(hole);
         }
         featureCourse=course;featureHole=hole;sourceStamp=layer;mode='autoTrees';busy=true;const seq=++epoch,center=map.getCenter(),zoom=map.getZoom();
         const current=()=>seq===epoch&&course===state.course&&hole===state.hole&&layer===baseLayer;
-        const stable=()=>current()&&map.getCenter().equals(center)&&map.getZoom()===zoom;
-        $('#landAutoTrees').disabled=true;msg('Downloading open canopy heights for this hole…');
+        const stable=()=>current()&&(full||map.getCenter().equals(center)&&map.getZoom()===zoom);
+        $('#landAutoTrees').disabled=true;const sensitivity=$('#landAutoSensitivity').value;
+        let attribution=null,candidates=[],failed=[],scanned=0,partial=0,limitHit=false;
         try{
-          const result=await fetchCanopyGrid(frame);
-          if(!stable()){if(current()){cancel();msg('Map moved during detection. Retry with the hole in view.');}return;}
-          // Reuse any already-loaded golf polygons as additional exclusions; no OSM request needed.
           const osm=osmGuidedCache?.course===course?osmGuidedCache.features:[];
-          const masks=scanMasks(frame,h,osm),detected=canopyHeightMask(frame,result.heights,masks,$('#landAutoSensitivity').value);
-          if(detected.coverage<.8)throw Error('Canopy dataset only covers '+Math.round(detected.coverage*100)+'% of the eligible area. Retry or map missing areas manually.');
-          msg('Converting canopy heights to trees and forest polygons…');
-          const candidates=treeComponents(detected.mask,frame,masks,'canopy-v2');
-          if(!candidates.length){cancel();msg('No trees found at '+detected.threshold+' m or taller outside mapped playing surfaces. Try More trees or check the hole outline.');return;}
-          autoCandidates=candidates.slice(0,300).map(v=>({...v,keep:true}));autoContext={course,hole,layer,attribution:result.attribution};busy=false;
+          for(let i=0;i<frames.length;i++){
+            if(!stable()){if(current()){cancel();msg('Map moved during detection. Retry.');}return;}
+            const frame=frames[i],masks=scanMasks(frame,h,osm);
+            if(!masks.allowed.some(Boolean))continue;
+            msg(full?'Scanning whole course — area '+(i+1)+' of '+frames.length+' · '+candidates.length+' features found…':'Downloading open canopy heights for this hole…');
+            try{
+              const result=await fetchCanopyGrid(frame);
+              if(!stable()){if(current()){cancel();msg('Map moved during detection. Retry.');}return;}
+              const detected=canopyHeightMask(frame,result.heights,masks,sensitivity);
+              if(detected.coverage<.8)throw Error('Canopy coverage below 80% in this area.');
+              if(detected.coverage<.99)partial++;
+              attribution=result.attribution;scanned++;
+              const found=treeComponents(detected.mask,frame,masks,'canopy-v2');
+              if(found.length>=300)limitHit=true;
+              for(const v of found)candidates.push({...v,holeNo:assign(v.points)});
+              if(candidates.length>5000){limitHit=true;break;}
+            }catch(e){failed.push(e.message);if(!full)throw e;}
+          }
+          if(!current())return;
+          if(!candidates.length){cancel();msg('No additional trees found. '+(failed.length?failed[0]:'Try More trees or check the mapped outlines.'));return;}
+          autoCandidates=candidates.slice(0,5000).map(v=>({...v,keep:true}));autoContext={course,hole,layer,attribution,full};busy=false;
           renderAutoReview();
-          if(detected.coverage<.99)msg($('#landStatus').textContent+' Canopy coverage: '+Math.round(detected.coverage*100)+'%.');
+          if(full)msg($('#landStatus').textContent+' Scanned '+scanned+' area'+(scanned===1?'':'s')+'.'+(failed.length?' '+failed.length+' area(s) could not be read: '+failed[0]:'')+(partial?' '+partial+' area(s) have partial canopy coverage.':'')+(limitHit?' Feature limit reached; scan remaining areas separately.':''));
+          else if(partial)msg($('#landStatus').textContent+' Some canopy data was missing.');
         }catch(e){if(current()){cancel();msg(e.message);}}finally{if(current()){busy=false;$('#landAutoTrees').disabled=false;}}
       };
       $('#landAutoDiscard').onclick=()=>{cancel();msg('Detected trees discarded. Existing mapping unchanged.');};
       $('#landAutoKeep').onclick=()=>{
         if(!autoContext||autoContext.course!==state.course||autoContext.hole!==state.hole||autoContext.layer!==baseLayer){cancel();return msg('Selection expired. Scan again.');}
-        const h=selected(),chosen=autoCandidates.filter(v=>v.keep);
-        const saved=chosen.map(({keep,...v},i)=>({...v,id:'auto-tree-'+Date.now()+'-'+i,canopyVersion:2}));
-        h.landscape=[...features(h),...saved];
+        const chosen=autoCandidates.filter(v=>v.keep);
+        const stamp=Date.now();let saved=[];for(const [i,{keep,holeNo,...v}] of chosen.entries()){
+          const h=state.course.holes[String(holeNo||state.hole)];if(!h)continue;
+          const feature={...v,id:'auto-tree-'+stamp+'-'+i,canopyVersion:2};h.landscape=[...features(h),feature];saved.push(feature);
+        }
         if(saved.length)state.course.mappingSources={...(state.course.mappingSources||{}),canopy:{...autoContext.attribution,reviewRequired:true}};
         cancel();render();msg(saved.length+' tree features kept. Fine-tune in Landscape features, then save or publish the course.');
       };
