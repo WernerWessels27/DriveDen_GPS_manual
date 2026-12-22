@@ -894,7 +894,7 @@ body[data-large-text="on"] .noGoWarningBtn { font-size: 24px; padding: 16px 28px
 #graphicToggleBtn{font-size:11px;font-weight:800;line-height:1.05}
 #graphicToggleBtn[aria-pressed="true"]{color:#38b6ff;border-color:#38b6ff}
 #graphicToggleBtn:disabled{opacity:.5}
-#map.dd-gps-graphic{background:#e6ecdc}
+#map.dd-gps-graphic{background:#57783d}
 #graphicAttribution{position:absolute;right:4px;bottom:2px;z-index:1100;font:10px system-ui;background:rgba(255,255,255,.85);color:#26402c;padding:2px 4px;border-radius:3px}
 #graphicAttribution a{color:inherit}#graphicAttribution a[hidden]{display:none!important}
 </style>
@@ -3838,7 +3838,16 @@ function ensureInitialFraming(){
         for(const k of order)for(const v of items.filter(x=>x.kind===k)){if(k!=='tree')paint(k,v.p,v.line);}
         // Draw entire individual crowns last, on top of terrain, never as a clipped fill.
         for(const v of items)if(v.kind==='tree')paintTree(v.p[0],v.diameter);
-        for(const v of items)if(v.kind==='trees')for(const t of forestPoints(smoothPoints(v.p)))paintTree(t.point,t.diameter);
+        const forests=items.filter(v=>v.kind==='trees').map(v=>forestPoints(smoothPoints(v.p))).filter(a=>a.length);
+        const free=Math.max(0,2200-treeMarkers.length),total=forests.reduce((n,a)=>n+a.length,0);
+        // Spread the overview tree budget across every forest instead of omitting
+        // later holes once the marker budget is reached.
+        if(total<=free){for(const a of forests)for(const t of a)paintTree(t.point,t.diameter);}
+        else if(free>0){
+          const reserved=Math.min(free,forests.length),extra=free-reserved,weight=Math.max(1,total-forests.length);
+          const allocations=forests.map(a=>1+Math.floor(extra*(a.length-1)/weight));
+          for(let i=0;i<reserved;i++){const a=forests[i],n=Math.min(a.length,allocations[i]);for(let j=0;j<n;j++){const t=a[Math.floor((j+.5)*a.length/n)];paintTree(t.point,t.diameter);}}
+        }
       }
       function refresh(){
         if(course!==state.course){course=state.course;wanted=false;}
@@ -3873,6 +3882,21 @@ function ensureInitialFraming(){
         add('rough',getCurrentHoleOutline(),false,'corridor');
         for(const v of (Array.isArray(h.hazards)?h.hazards:[]))if(v)add(v.kind==='bunker'?'bunker':'water',v.points,v.kind==='water_line',v.id?'hazard-'+v.id:null);
         for(const v of features(h))if(v)add(v.kind,v.points,v.kind==='path',v.id,v.diameterM);
+        // Full-course detections are stored on the nearest hole for editing. Render
+        // neighbouring trees where they fall within the current hole's vicinity.
+        const focus=clean(getCurrentHoleOutline()).concat(clean([h.pins?.TEE,h.pins?.MID,h.pins?.BACK]));
+        if(focus.length){
+          const lat=focus.reduce((s,p)=>s+p.lat,0)/focus.length,dy=100/111132,dx=100/(111320*Math.max(.1,Math.cos(lat*Math.PI/180)));
+          const south=Math.min(...focus.map(p=>p.lat))-dy,north=Math.max(...focus.map(p=>p.lat))+dy,west=Math.min(...focus.map(p=>p.lng))-dx,east=Math.max(...focus.map(p=>p.lng))+dx;
+          for(const other of Object.values(course.holes||{})){
+            if(other===h)continue;
+            for(const v of features(other)){
+              if(!['tree','trees'].includes(v.kind))continue;const p=clean(v.points);if(!p.length)continue;
+              if(Math.max(...p.map(q=>q.lat))<south||Math.min(...p.map(q=>q.lat))>north||Math.max(...p.map(q=>q.lng))<west||Math.min(...p.map(q=>q.lng))>east)continue;
+              add(v.kind,p,false,v.id,v.diameterM);
+            }
+          }
+        }
         paintItems(items);
       }
       $('#graphicToggleBtn').addEventListener('click',()=>{
