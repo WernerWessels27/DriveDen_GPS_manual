@@ -489,6 +489,32 @@ app.post('/api/mapper/ai-smoke-status',enhancedAdminAuth,async(req,res)=>{
   }catch(e){res.status(502).json({ok:false,error:e.message});}
 });
 
+
+/* Open canopy-height raster lookup, bounded to an authenticated single-hole request. */
+const canopyCache=new Map(),canopyRates=new Map();
+let canopyPending=0;
+app.post('/api/mapper/canopy-grid',enhancedAdminAuth,async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  let input,reader;
+  try{reader=await import('./canopy.js');input=reader.validateCanopyRequest(req.body);}
+  catch(e){return res.status(400).json({ok:false,error:String(e.message).slice(0,180)});}
+  const key=JSON.stringify(input),now=Date.now(),cached=canopyCache.get(key);
+  if(cached&&now-cached.at<15*60*1000)return res.json({ok:true,...cached.data,cached:true});
+  const ip=String(req.ip||'unknown'),prev=canopyRates.get(ip);
+  if(prev&&now-prev.at<60000&&prev.count>=8)return res.status(429).json({ok:false,error:'Please wait a minute before another canopy lookup.'});
+  if(canopyPending>=2)return res.status(503).json({ok:false,error:'Another canopy lookup is running. Retry shortly.'});
+  if(canopyRates.size>1000)canopyRates.clear();
+  canopyRates.set(ip,prev&&now-prev.at<60000?{at:prev.at,count:prev.count+1}:{at:now,count:1});
+  canopyPending++;
+  try{
+    const data=await reader.readCanopyGrid(input);
+    if(canopyCache.size>=8)canopyCache.delete(canopyCache.keys().next().value);
+    if(data.coverage>.95)canopyCache.set(key,{at:Date.now(),data});
+    res.json({ok:true,...data});
+  }catch(e){res.status(502).json({ok:false,error:String(e.message).slice(0,220)});}
+  finally{canopyPending--;}
+});
+
 app.post('/api/mapper/osm-features', enhancedAdminAuth, async (req,res)=>{
   const lat = Number(req.body?.lat), lng = Number(req.body?.lng);
   const radius = Number(req.body?.radius);
